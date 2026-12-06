@@ -42,10 +42,11 @@ from crag.retrieval.lexical import LexicalRetriever
 from crag.retrieval.queries import QueryBuilder
 from crag.retrieval.semantic import SemanticRetriever
 from crag.retrieval.structural import StructuralRetriever
-from crag.security import is_authorized_root, redact_snippet, validate_path
+from crag.security import is_authorized_root, redact_snippet, validate_path, sanitize_for_telemetry
 from crag.schemas import CodeUnit, FindingContext, RetrievalCandidate
-from crag.security import sanitize_for_telemetry
 from crag.indexing.coordinator import IndexingCoordinator
+from crag.refinement.context_refiner import ContextRefiner
+from crag.review import Reviewer
 
 
 # External web search is disabled by default and never used as a retrieval fallback.
@@ -81,11 +82,15 @@ class CRAGPipeline:
         db: CRAGDatabase,
         retrievers: Dict[str, Retriever],
         repo_path: str,
+        reviewer: Optional[Reviewer] = None,
+        refiner: Optional[ContextRefiner] = None,
     ):
         self.db = db
         self.retrievers = retrievers
         self.repo_path = repo_path
         self._retrieval_call_count = 0
+        self.reviewer = reviewer or Reviewer(db=db)
+        self.refiner = refiner or ContextRefiner(token_budget=TOKEN_BUDGET)
 
     # ------------------------------------------------------------------
     # Indexing
@@ -204,6 +209,20 @@ class CRAGPipeline:
             correction_rounds=correction_rounds,
         )
 
+        # LLM review step
+        llm_review = self.reviewer.review(
+            finding={
+                "cwe_id": "",
+                "message": query_terms,
+                "code_snippet": "",
+                "taint_flow": "",
+                "file_path": "",
+                "source": "diff",
+            },
+            context=context,
+            repository_id=repository_id,
+        )
+
         return {
             "workflow": "diff",
             "repository_id": repository_id,
@@ -212,6 +231,7 @@ class CRAGPipeline:
             "retrieval_score": evaluation.confidence,
             "correction_rounds": correction_rounds,
             "context": context,
+            "llm_review": llm_review,
             "evidence_citations": [
                 f"{c.unit.repository_id}:{c.unit.path}:{c.unit.start_line}-{c.unit.end_line}"
                 for c in context
@@ -340,6 +360,13 @@ class CRAGPipeline:
             correction_rounds=correction_rounds,
         )
 
+        # LLM review step
+        llm_review = self.reviewer.review(
+            finding=finding,
+            context=context,
+            repository_id=repository_id,
+        )
+
         return {
             "workflow": "finding",
             "repository_id": repository_id,
@@ -353,6 +380,7 @@ class CRAGPipeline:
             "retrieval_score": evaluation.confidence,
             "correction_rounds": correction_rounds,
             "context": context,
+            "llm_review": llm_review,
             "evidence_citations": [
                 f"{c.unit.repository_id}:{c.unit.path}:{c.unit.start_line}-{c.unit.end_line}"
                 for c in context
@@ -585,57 +613,26 @@ class CRAGPipeline:
         return symbols[:15]
 
     # ------------------------------------------------------------------
-    # Internal: context refinement (CRAG-2 placeholder - full logic in CRAG-4)
+    # Internal: context refinement
     # ------------------------------------------------------------------
     def _refine_context(
         self,
         candidates: List[RetrievalCandidate],
         evaluation,
         token_budget: int,
-    ) -> List[Dict]:
-        """Refine and rank retrieved context.
+    ) -> List[Dict[str, Any]]:
+        """Refine and rank retrieved context using ContextRefiner.
 
-        CRAG-2: sort by RRF score, deduplicate, cap at budget.
-        CRAG-4 replaces with full decompose/recompose logic.
+        Decompose-and-recompose:
+        - Extract relevant source regions (AST-aware boundaries)
+        - Preserve file paths and line numbers
+        - Remove irrelevant code / duplicates
+        - Preserve caller/callee relationships
+        - Keep source evidence separate from generated summaries
+        - Respect model context limits (token budget)
+        - Record why each chunk was selected
         """
-        # Candidates already sorted by RRF from fusion
-        context = []
-        used_tokens = 0
-        seen_paths = set()
-
-        for c in candidates[:FINAL_CONTEXT_CHUNKS]:
-            citation = f"{c.unit.repository_id}:{c.unit.path}:{c.unit.start_line}-{c.unit.end_line}"
-            if citation in seen_paths:
-                continue
-            seen_paths.add(citation)
-
-            # Estimate tokens (rough: chars / 4)
-            tokens = len(c.unit.content) // 4
-            if used_tokens + tokens > token_budget:
-                continue
-
-            context.append({
-                "unit_id": c.unit.id,
-                "path": c.unit.path,
-                "start_line": c.unit.start_line,
-                "end_line": c.unit.end_line,
-                "unit_type": c.unit.unit_type,
-                "name": c.unit.name,
-                "content": c.unit.content,
-                "match_reasons": c.match_reasons,
-                "source_path": c.source_path,
-                "score_lexical": c.score_lexical,
-                "score_semantic": c.score_semantic,
-                "score_structural": c.score_structural,
-                "score_historical": c.score_historical,
-                "rank_rrf": c.rank_rrf,
-            })
-            used_tokens += tokens
-
-            if len(context) >= FINAL_CONTEXT_CHUNKS:
-                break
-
-        return context
+        return self.refiner.refine(candidates, evaluation)
 
     # ------------------------------------------------------------------
     # Internal: telemetry
