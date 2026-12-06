@@ -20,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from scanner.foss_scanner import FOSSCHERUBScanner
 # Import canonical DB adapter
 from db.adapter import DatabaseAdapter
+# CRAG subsystem
+from crag.db import CRAGDatabase
+from crag.retrieval.lexical import LexicalRetriever
+from crag.pipeline import CRAGPipeline
 
 app = FastAPI(title="FOSS-CHERUB API", version="2.0")
 
@@ -65,6 +69,37 @@ async def api_token_middleware(request: Request, call_next):
 
 # Canonical database adapter (SQLite by default, PostgreSQL optional)
 db_adapter = DatabaseAdapter()
+
+# CRAG database + pipeline (lazy; initialized on first CRAG request)
+_crag_db: Optional[CRAGDatabase] = None
+_crag_pipeline: Optional[CRAGPipeline] = None
+
+
+def get_crag_pipeline() -> Optional[CRAGPipeline]:
+    """Lazy-initialize CRAG pipeline on first use."""
+    global _crag_db, _crag_pipeline
+    if _crag_pipeline is not None:
+        return _crag_pipeline
+
+    try:
+        _crag_db = CRAGDatabase()
+        # Ensure FTS5 triggers exist
+        from crag.indexing.fts_sync import FTSSync
+        FTSSync(_crag_db).ensure_triggers()
+
+        # Build independent retrieval paths
+        lexical = LexicalRetriever(_crag_db)
+        retrievers = {"lexical": lexical}
+
+        _crag_pipeline = CRAGPipeline(db=_crag_db, retrievers=retrievers)
+        print("✓ CRAG pipeline initialized")
+    except Exception as e:
+        print(f"⚠️  CRAG pipeline initialization failed: {e}")
+        _crag_db = None
+        _crag_pipeline = None
+
+    return _crag_pipeline
+
 
 # In-memory store for scan status during transition (will migrate to DB)
 scans_db: Dict[str, Dict[str, Any]] = {}
@@ -322,6 +357,152 @@ def delete_scan(scan_id: str):
         raise HTTPException(status_code=404, detail="Scan not found")
     del scans_db[scan_id]
     return {"message": "Scan deleted"}
+
+
+# ------------------------------------------------------------------
+# CRAG endpoints (CRAG-1)
+# ------------------------------------------------------------------
+class IndexRequest(BaseModel):
+    repo_path: str
+    snapshot_type: Optional[str] = "HEAD"
+    force_full: Optional[bool] = False
+
+
+class IndexResponse(BaseModel):
+    status: str
+    stats: Dict[str, Any]
+
+
+class DiffReviewRequest(BaseModel):
+    repo_path: str
+    diff_text: str
+    changed_files: Optional[List[str]] = None
+
+
+class DiffReviewResponse(BaseModel):
+    status: str
+    result: Dict[str, Any]
+
+
+class FindingReviewRequest(BaseModel):
+    repo_path: str
+    finding: Dict[str, Any]
+
+
+class FindingReviewResponse(BaseModel):
+    status: str
+    result: Dict[str, Any]
+
+
+from crag.security import is_authorized_root, validate_path  # noqa: E402
+
+
+def _get_repo_id(pipeline: CRAGPipeline, repo_path: str) -> str:
+    """Get or create repository id for a local path."""
+    if not is_authorized_root(repo_path):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Repository path not authorized: {repo_path}",
+        )
+    ok, canon_path = validate_path(repo_path)
+    if not ok:
+        raise HTTPException(status_code=400, detail=canon_path)
+    # pipeline.db is the CRAGDatabase instance
+    repo_id = pipeline.db.get_or_create_repository(canon_path)
+    return repo_id
+
+
+@app.post("/api/index", response_model=IndexResponse)
+def api_index(request: IndexRequest):
+    """Trigger repository indexing (CRAG-1)."""
+    pipeline = get_crag_pipeline()
+    if pipeline is None:
+        raise HTTPException(
+            status_code=503,
+            detail="CRAG pipeline unavailable",
+        )
+
+    repo_id = _get_repo_id(pipeline, request.repo_path)
+
+    try:
+        stats = pipeline.index_repository(
+            repo_path=request.repo_path,
+            snapshot_type=request.snapshot_type or "HEAD",
+            force_full=request.force_full or False,
+        )
+        return IndexResponse(status="completed", stats=stats)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Indexing failed: {str(e)}")
+
+
+@app.post("/api/review/diff", response_model=DiffReviewResponse)
+def api_review_diff(request: DiffReviewRequest):
+    """Diff-driven general code review (Workflow A, CRAG-1)."""
+    pipeline = get_crag_pipeline()
+    if pipeline is None:
+        raise HTTPException(
+            status_code=503,
+            detail="CRAG pipeline unavailable",
+        )
+
+    repo_id = _get_repo_id(pipeline, request.repo_path)
+
+    try:
+        result = pipeline.review_diff(
+            repository_id=repo_id,
+            diff_text=request.diff_text,
+            changed_files=request.changed_files or [],
+        )
+        return DiffReviewResponse(status="completed", result=result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Review failed: {str(e)}")
+
+
+@app.post("/api/review/finding", response_model=FindingReviewResponse)
+def api_review_finding(request: FindingReviewRequest):
+    """Finding-driven investigation (Workflow B, CRAG-1)."""
+    pipeline = get_crag_pipeline()
+    if pipeline is None:
+        raise HTTPException(
+            status_code=503,
+            detail="CRAG pipeline unavailable",
+        )
+
+    repo_id = _get_repo_id(pipeline, request.repo_path)
+
+    try:
+        result = pipeline.review_finding(
+            repository_id=repo_id,
+            finding=request.finding,
+        )
+        return FindingReviewResponse(status="completed", result=result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Review failed: {str(e)}")
+
+
+@app.get("/api/crag/eval/logs")
+def api_crag_eval_logs(limit: int = 50):
+    """Get retrieval evaluation logs for threshold calibration (CRAG-1)."""
+    pipeline = get_crag_pipeline()
+    if pipeline is None:
+        raise HTTPException(
+            status_code=503,
+            detail="CRAG pipeline unavailable",
+        )
+
+    try:
+        cur = pipeline.db._execute(
+            """
+            SELECT * FROM retrieval_eval_logs
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        logs = pipeline.db._fetchall(cur)
+        return {"logs": logs, "count": len(logs)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Telemetry read failed: {str(e)}")
 
 
 if __name__ == "__main__":
