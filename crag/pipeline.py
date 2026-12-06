@@ -29,6 +29,8 @@ from crag.config import (
     WEB_SEARCH_ENABLED,
 )
 from crag.db import CRAGDatabase
+from crag.evaluation.signals import compute_all_signals
+from crag.evaluation.states import DEFAULT_THRESHOLDS, RetrievalEvaluator
 from crag.retrieval.base import Retriever
 from crag.retrieval.fusion import (
     deduplicate_candidates,
@@ -521,7 +523,7 @@ class CRAGPipeline:
         return path_candidates
 
     # ------------------------------------------------------------------
-    # Internal: evaluation (CRAG-2 placeholder - full logic in CRAG-3)
+    # Internal: evaluation (full signal-based evaluator - CRAG-3)
     # ------------------------------------------------------------------
     def _evaluate_retrieval(
         self,
@@ -531,108 +533,56 @@ class CRAGPipeline:
         query_type: str,
         repository_id: str,
     ):
-        """Evaluate retrieval quality (3-state).
+        """Evaluate retrieval quality using full signal-based evaluator.
 
-        CRAG-2 placeholder evaluation. Path agreement is a SIGNAL, not a
-        strict correctness requirement. Independent methods may discover
-        complementary code evidence.
+        3-state: CORRECT / AMBIGUOUS / INCORRECT.
+        Path agreement is a SIGNAL, not a strict correctness requirement.
+        Independent methods may discover complementary code evidence.
 
-        CRAG-3 replaces this with the full signal-based evaluator.
+        Thresholds are experimental defaults, calibrated from
+        retrieval_eval_logs during beta.
         """
-        # Count paths that returned results
-        active_paths = sum(
-            1 for cands in path_candidates.values() if len(cands) > 0
-        )
-        total_paths = len(path_candidates)
+        # Determine required symbols based on query type
+        required_symbols = self._extract_required_symbols(query_text, query_type)
 
-        # Compute path agreement: fraction of top candidates appearing in >=2 paths
-        path_agreement = self._compute_path_agreement(path_candidates)
-
-        # Coverage: do we have results from multiple paths?
-        has_results = len(fused) > 0
-        multi_path = active_paths >= 2
-
-        # Simple heuristic evaluation
-        if has_results and multi_path and path_agreement >= 0.3:
-            state = "CORRECT"
-            confidence = 0.75
-        elif has_results:
-            state = "AMBIGUOUS"
-            confidence = 0.5
-        else:
-            state = "INCORRECT"
-            confidence = 0.2
-
-        # Signals (for CRAG-3 full evaluator)
-        lexical_score = max(
-            (c.score_lexical for c in fused), default=0.0
-        )
-        semantic_score = max(
-            (c.score_semantic for c in fused), default=0.0
-        )
-        structural_score = max(
-            (c.score_structural for c in fused), default=0.0
+        evaluator = RetrievalEvaluator()
+        evaluation = evaluator.evaluate(
+            path_candidates=path_candidates,
+            fused=fused,
+            required_symbols=required_symbols,
+            query_type=query_type,
         )
 
-        coverage_ratio = min(1.0, len(fused) / 10.0)
-        provenance_complete = has_results
+        return evaluation
 
-        # Create evaluation object
-        class _Eval:
-            def __init__(self, state, confidence, signals, coverage_ratio, provenance_complete):
-                self.state = state
-                self.confidence = confidence
-                self.signals = signals
-                self.coverage_ratio = coverage_ratio
-                self.provenance_complete = provenance_complete
-                self.recommended_action = (
-                    "proceed" if state == "CORRECT" else "expand"
-                )
+    def _extract_required_symbols(
+        self, query_text: str, query_type: str
+    ) -> List[str]:
+        """Extract required symbols from query text based on query type.
 
-        return _Eval(
-            state=state,
-            confidence=confidence,
-            signals={
-                "lexical": lexical_score,
-                "semantic": semantic_score,
-                "structural": structural_score,
-                "path_agreement": path_agreement,
-                "active_paths": float(active_paths),
-                "total_paths": float(total_paths),
-            },
-            coverage_ratio=coverage_ratio,
-            provenance_complete=provenance_complete,
-        )
-
-    def _compute_path_agreement(
-        self, path_candidates: Dict[str, List[RetrievalCandidate]]
-    ) -> float:
-        """Compute path agreement: fraction of top candidates appearing in >=2 paths.
-
-        This is a SIGNAL only, not a strict correctness requirement.
+        For finding queries: extract function/variable names from snippet
+        that must be resolved (source, sink, sanitizer for taint findings).
+        For diff queries: extract changed function names.
         """
-        if not path_candidates:
-            return 0.0
+        import re
 
-        # Count how many paths each unit appears in
-        unit_path_count: Dict[str, int] = {}
-        total_top_candidates = 0
-
-        for source_path, candidates in path_candidates.items():
-            top_candidates = candidates[:5]  # Top 5 per path
-            total_top_candidates += len(top_candidates)
-            for c in top_candidates:
-                key = _unit_key(c.unit)
-                unit_path_count[key] = unit_path_count.get(key, 0) + 1
-
-        if total_top_candidates == 0:
-            return 0.0
-
-        # Fraction of candidates appearing in >=2 paths
-        multi_path_count = sum(
-            1 for count in unit_path_count.values() if count >= 2
-        )
-        return multi_path_count / max(1, len(unit_path_count))
+        symbols = []
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", query_text)
+        stop = {
+            "the", "and", "or", "for", "with", "this", "that", "is", "are",
+            "was", "were", "be", "been", "being", "have", "has", "had",
+            "do", "does", "did", "will", "would", "could", "should",
+            "may", "might", "must", "can", "a", "an", "in", "on", "at",
+            "to", "from", "by", "of", "as", "it", "its", "or", "not",
+            "query", "finding", "code", "file", "line", "function",
+            "class", "method", "variable", "cwe", "sql", "xss", "injection",
+        }
+        seen = set()
+        for t in tokens:
+            if len(t) >= 3 and t.lower() not in stop and t not in seen:
+                seen.add(t)
+                symbols.append(t)
+        return symbols[:15]
 
     # ------------------------------------------------------------------
     # Internal: context refinement (CRAG-2 placeholder - full logic in CRAG-4)
