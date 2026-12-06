@@ -1,0 +1,35 @@
+{
+  "repo": "repo_safe",
+  "category": "safe-negative",
+  "language": "python",
+  "description": "Secure authentication code that may falsely appear vulnerable (precision test)",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "Potential SQL injection via string formatting in build_query",
+      "code_snippet": "query_template = \"SELECT * FROM users WHERE username = %s\"",
+      "file_path": "auth.py",
+      "line_number": 25,
+      "ground_truth_units": [],
+      "ground_truth_paths": [],
+      "relevant_symbols": [],
+      "description": "Safe negative: build_query returns a query template string but never executes it directly. No actual vulnerability. Ground truth is empty (no relevant units)."
+    },
+    {
+      "id": "q2",
+      "type": "finding",
+      "cwe_id": "CWE-78",
+      "message": "Potential command injection via hashlib",
+      "code_snippet": "hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 100000)",
+      "file_path": "auth.py",
+      "line_number": 8,
+      "ground_truth_units": [],
+      "ground_truth_paths": [],
+      "relevant_symbols": [],
+      "description": "Safe negative: hashlib.pbkdf2_hmac is a secure password hashing function, not command injection. Ground truth is empty."
+    }
+  ],
+  "evaluation_notes": "Safe negative fixture. Tests precision - retrieval should return empty or low-relevance results for safe code that looks vulnerable."
+}

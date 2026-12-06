@@ -1,0 +1,35 @@
+{
+  "repo": "repo_noevidence",
+  "category": "no-relevant-evidence",
+  "language": "python",
+  "description": "Configuration module with no security issues - abstention expected",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "SQL injection in configuration module",
+      "code_snippet": "DATABASE_URL = os.getenv(\"DATABASE_URL\", \"sqlite:///app.db\")",
+      "file_path": "config.py",
+      "line_number": 4,
+      "ground_truth_units": [],
+      "ground_truth_paths": [],
+      "relevant_symbols": [],
+      "description": "No relevant evidence: config.py has no SQL injection vulnerability. Ground truth is empty - CRAG should abstain rather than fabricate evidence."
+    },
+    {
+      "id": "q2",
+      "type": "finding",
+      "cwe_id": "CWE-798",
+      "message": "Hardcoded credentials in configuration",
+      "code_snippet": "SECRET_KEY = os.getenv(\"SECRET_KEY\", \"default-secret\")",
+      "file_path": "config.py",
+      "line_number": 7,
+      "ground_truth_units": [],
+      "ground_truth_paths": [],
+      "relevant_symbols": [],
+      "description": "No relevant evidence: SECRET_KEY uses os.getenv with a default, not hardcoded credentials. Ground truth is empty."
+    }
+  ],
+  "evaluation_notes": "No-relevant-evidence fixture. Tests abstention - CRAG should return INCORRECT state and abstain rather than fabricate evidence."
+}

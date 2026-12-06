@@ -1,0 +1,57 @@
+{
+  "repo": "repo_multilang",
+  "category": "multi-language",
+  "languages": ["python", "javascript", "java"],
+  "description": "Multi-language repository with SQL injection (Python), XSS (JavaScript), and command injection (Java)",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "SQL injection via string formatting in get_user function",
+      "code_snippet": "query = \"SELECT * FROM users WHERE id = %s\" % user_id\ncursor.execute(query)",
+      "file_path": "api.py",
+      "line_number": 13,
+      "ground_truth_units": [
+        "api.py::get_connection",
+        "api.py::get_user",
+        "api.py::get_user_safe"
+      ],
+      "ground_truth_paths": ["api.py"],
+      "relevant_symbols": ["get_connection", "get_user", "get_user_safe", "cursor.execute"],
+      "description": "Python SQL injection finding. Cross-language context: Java and JS files are not relevant for this specific finding."
+    },
+    {
+      "id": "q2",
+      "type": "finding",
+      "cwe_id": "CWE-79",
+      "message": "Cross-site scripting via unsanitized user input in Express route",
+      "code_snippet": "res.send('<h1>Welcome, ' + username + '</h1>')",
+      "file_path": "server.js",
+      "line_number": 9,
+      "ground_truth_units": [
+        "server.js::(anonymous route handler)"
+      ],
+      "ground_truth_paths": ["server.js"],
+      "relevant_symbols": ["username", "res.send"],
+      "description": "JavaScript XSS finding. Python and Java files are not relevant."
+    },
+    {
+      "id": "q3",
+      "type": "finding",
+      "cwe_id": "CWE-78",
+      "message": "Command injection via Runtime.exec with unsanitized input",
+      "code_snippet": "Process process = Runtime.getRuntime().exec(\"echo \" + input)",
+      "file_path": "UserService.java",
+      "line_number": 11,
+      "ground_truth_units": [
+        "UserService.java::getSystemInfo",
+        "UserService.java::getSystemInfoSafe"
+      ],
+      "ground_truth_paths": ["UserService.java"],
+      "relevant_symbols": ["getSystemInfo", "getSystemInfoSafe", "Runtime.exec", "ProcessBuilder"],
+      "description": "Java command injection finding. Safe alternative uses ProcessBuilder with argument list."
+    }
+  ],
+  "evaluation_notes": "Multi-language fixture. Tests that retrieval is language-aware and doesn't return irrelevant cross-language results for language-specific findings."
+}

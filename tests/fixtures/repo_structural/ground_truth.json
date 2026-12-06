@@ -1,0 +1,27 @@
+{
+  "repo": "repo_structural",
+  "category": "structural-required",
+  "language": "python",
+  "description": "Structural relationships requiring caller/callee traversal",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-287",
+      "message": "Authentication bypass - authenticate method doesn't check return value of validate_credentials properly",
+      "code_snippet": "def authenticate(self, username, password):\n    if not self.validate_credentials(username, password):\n        return False\n    return self.create_session(username)",
+      "file_path": "auth.py",
+      "line_number": 6,
+      "ground_truth_units": [
+        "auth.py::Authenticator.authenticate",
+        "auth.py::Authenticator.validate_credentials",
+        "auth.py::Authenticator.create_session",
+        "auth.py::audit_middleware"
+      ],
+      "ground_truth_paths": ["auth.py"],
+      "relevant_symbols": ["authenticate", "validate_credentials", "create_session", "audit_middleware"],
+      "description": "Structural-required query: finding about authenticate method. The snippet only mentions authenticate, validate_credentials, and create_session. audit_middleware is NOT in the snippet but is a caller of authenticate - structural retrieval (call-graph traversal) should find it."
+    }
+  ],
+  "evaluation_notes": "Structural-required fixture. Tests that structural retrieval (call-graph traversal) finds callers/callees not present in the original snippet."
+}

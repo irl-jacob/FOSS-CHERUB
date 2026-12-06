@@ -1,0 +1,60 @@
+{
+  "repo": "repo_sqli",
+  "category": "single-language-security",
+  "language": "python",
+  "description": "Python Flask application with SQL injection via string concatenation and f-string interpolation",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "SQL injection via string concatenation in login endpoint",
+      "code_snippet": "query = \"SELECT * FROM users WHERE username = '\" + username + \"' AND password = '\" + password + \"'\"\ncursor.execute(query)",
+      "file_path": "app.py",
+      "line_number": 20,
+      "ground_truth_units": [
+        "app.py::get_db_connection",
+        "app.py::login",
+        "app.py::safe_login"
+      ],
+      "ground_truth_paths": [
+        "app.py"
+      ],
+      "relevant_symbols": ["get_db_connection", "login", "safe_login", "cursor.execute"],
+      "description": "Finding-driven query for SQL injection in login function. Relevant units: the vulnerable login function, the database connection helper, and the safe parameterized alternative."
+    },
+    {
+      "id": "q2",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "SQL injection via f-string interpolation in profile endpoint",
+      "code_snippet": "query = f\"SELECT * FROM users WHERE id = {user_id}\"\ncursor.execute(query)",
+      "file_path": "app.py",
+      "line_number": 35,
+      "ground_truth_units": [
+        "app.py::get_db_connection",
+        "app.py::profile"
+      ],
+      "ground_truth_paths": [
+        "app.py"
+      ],
+      "relevant_symbols": ["get_db_connection", "profile", "cursor.execute"],
+      "description": "Finding-driven query for SQL injection in profile function using f-string."
+    }
+  ],
+  "diff_queries": [
+    {
+      "id": "dq1",
+      "type": "diff",
+      "diff_text": "+def safe_login(username, password):\n+    conn = get_db_connection()\n+    cursor = conn.cursor()\n+    query = \"SELECT * FROM users WHERE username = ? AND password = ?\"\n+    cursor.execute(query, (username, password))",
+      "changed_files": ["app.py"],
+      "ground_truth_units": [
+        "app.py::safe_login",
+        "app.py::get_db_connection"
+      ],
+      "ground_truth_paths": ["app.py"],
+      "description": "Diff-driven query for adding safe_login function. Relevant units: the new safe function and the database connection it uses."
+    }
+  ],
+  "evaluation_notes": "Single-language Python fixture. Tests basic SQL injection detection, source-to-sink tracing, and safe alternative identification."
+}

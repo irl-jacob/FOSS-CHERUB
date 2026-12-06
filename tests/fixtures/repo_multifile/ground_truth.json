@@ -1,0 +1,32 @@
+{
+  "repo": "repo_multifile",
+  "category": "multi-file-security",
+  "language": "python",
+  "description": "Multi-file taint path: user input (source) -> main.py (propagation) -> database.py (sink)",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "SQL injection via tainted data flow from command line input to database insert",
+      "code_snippet": "cursor.execute(\"INSERT INTO users (data) VALUES ('\" + data + \"')\")",
+      "file_path": "database.py",
+      "line_number": 13,
+      "ground_truth_units": [
+        "database.py::save_user_data",
+        "database.py::save_user_data_safe",
+        "main.py::main",
+        "user_input.py::get_user_input",
+        "user_input.py::get_user_input_safe"
+      ],
+      "ground_truth_paths": [
+        "database.py",
+        "main.py",
+        "user_input.py"
+      ],
+      "relevant_symbols": ["save_user_data", "save_user_data_safe", "main", "get_user_input", "get_user_input_safe", "cursor.execute"],
+      "description": "Multi-file taint path finding. Relevant units span all 3 files: the taint source (get_user_input), the propagation (main), and the sink (save_user_data). Safe alternatives also relevant."
+    }
+  ],
+  "evaluation_notes": "Multi-file fixture. Tests cross-file taint tracking and whether retrieval can find the complete source-to-sink path across file boundaries."
+}

@@ -1,0 +1,26 @@
+{
+  "repo": "repo_semantic",
+  "category": "semantic-required",
+  "language": "python",
+  "description": "Semantic relationships without keyword overlap - tests semantic retrieval",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-20",
+      "message": "Missing input validation in data processing pipeline",
+      "code_snippet": "def process(self, data):\n    validated = self._validate(data)\n    transformed = self._transform(validated)",
+      "file_path": "processor.py",
+      "line_number": 6,
+      "ground_truth_units": [
+        "processor.py::DataProcessor.process",
+        "processor.py::DataProcessor._validate",
+        "processor.py::DataValidator.check"
+      ],
+      "ground_truth_paths": ["processor.py"],
+      "relevant_symbols": ["process", "_validate", "check", "DataValidator"],
+      "description": "Semantic-required query: finding about missing input validation. Keyword match alone won't find DataValidator.check because it doesn't share keywords with the query, but it's semantically related (validation). Semantic retrieval should surface it."
+    }
+  ],
+  "evaluation_notes": "Semantic-required fixture. Tests that semantic retrieval finds conceptually related code without keyword overlap. Lexical-only retrieval would fail here."
+}

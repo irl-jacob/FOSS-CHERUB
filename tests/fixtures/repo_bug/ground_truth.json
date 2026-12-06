@@ -1,0 +1,26 @@
+{
+  "repo": "repo_bug",
+  "category": "functional-bug",
+  "language": "python",
+  "description": "Circular buffer with off-by-one bugs in write, read, and is_full methods",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-193",
+      "message": "Off-by-one error in CircularBuffer.is_full allows buffer overflow",
+      "code_snippet": "return self.count >= self.size  # Should be == self.size",
+      "file_path": "buffer.py",
+      "line_number": 27,
+      "ground_truth_units": [
+        "buffer.py::CircularBuffer.is_full",
+        "buffer.py::CircularBuffer.write",
+        "buffer.py::CircularBuffer.read"
+      ],
+      "ground_truth_paths": ["buffer.py"],
+      "relevant_symbols": ["is_full", "write", "read", "self.count", "self.size"],
+      "description": "Functional bug finding. Relevant units: the buggy is_full method, and the write/read methods affected by the boundary condition."
+    }
+  ],
+  "evaluation_notes": "Functional bug fixture (non-security). Tests that retrieval can find related code for non-security issues too."
+}

@@ -1,0 +1,38 @@
+{
+  "repo": "repo_misleading",
+  "category": "misleading-candidates",
+  "language": "python",
+  "description": "High-similarity irrelevant code (validator.py) mixed with relevant code (database.py)",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "finding",
+      "cwe_id": "CWE-89",
+      "message": "SQL injection via string concatenation in get_user",
+      "code_snippet": "query = \"SELECT * FROM users WHERE id = \" + user_id\ncursor.execute(query)",
+      "file_path": "database.py",
+      "line_number": 9,
+      "ground_truth_units": [
+        "database.py::get_user",
+        "database.py::get_user_safe"
+      ],
+      "ground_truth_paths": ["database.py"],
+      "relevant_symbols": ["get_user", "get_user_safe", "cursor.execute"],
+      "description": "SQL injection finding. Relevant units are in database.py. validator.py has similarly-named functions (validate_username, sanitize_input) that are semantically similar but irrelevant - these are misleading candidates."
+    },
+    {
+      "id": "q2",
+      "type": "diff",
+      "type_override": "diff",
+      "diff_text": "+def validate_email(email):\n+    pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$'\n+    return re.match(pattern, email) is not None",
+      "changed_files": ["validator.py"],
+      "ground_truth_units": [
+        "validator.py::validate_email"
+      ],
+      "ground_truth_paths": ["validator.py"],
+      "relevant_symbols": ["validate_email", "re.match"],
+      "description": "Diff-driven query for adding email validation. Relevant unit is in validator.py. database.py functions are irrelevant despite similar validation/sanitization naming."
+    }
+  ],
+  "evaluation_notes": "Misleading candidates fixture. Tests that retrieval ranks truly relevant units higher than superficially similar but irrelevant ones."
+}
