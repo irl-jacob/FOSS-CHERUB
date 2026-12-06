@@ -183,7 +183,7 @@ def main():
         "port": 5432,
         "database": "foss_cherub",
         "user": "postgres",
-        "password": ""
+        "password": os.getenv("DB_PASSWORD", "")
     }
     
     # Get API key from environment variable

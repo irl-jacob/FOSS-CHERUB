@@ -112,7 +112,7 @@ Create a `.env` file in the root directory:
 | `DB_HOST` | PostgreSQL hostname | `localhost` | Yes |
 | `DB_NAME` | Database name | `foss_cherub` | Yes |
 | `DB_USER` | Database user | `postgres` | Yes |
-| `DB_PASSWORD` | Database password | `` | Yes |
+| `DB_PASSWORD` | Database password | `${DB_PASSWORD}` | Yes |
 | `NVD_API_KEY` | NVD API key for CVE sync | - | No |
 | `APP_PORT` | Dashboard port | `3002` | No |
 | `LOG_LEVEL` | Logging level | `INFO` | No |

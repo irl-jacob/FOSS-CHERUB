@@ -7,6 +7,7 @@ import gzip
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
+import os
 import psycopg2
 from psycopg2.extras import execute_batch
 from datetime import datetime
@@ -18,7 +19,7 @@ DB_CONFIG = {
     'port': 5432,
     'database': 'foss_cherub',
     'user': 'postgres',
-    'password': ''
+    'password': os.getenv("DB_PASSWORD", "")
 }
 
 # Data Sources

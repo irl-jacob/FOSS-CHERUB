@@ -27,7 +27,7 @@ if [ $? -eq 0 ]; then
     echo "  Port: 5432"
     echo "  Database: foss_cherub"
     echo "  User: postgres"
-    echo "  Password: "
+    echo "  Password: ${DB_PASSWORD}"
 else
     echo "❌ Database setup failed"
     exit 1
