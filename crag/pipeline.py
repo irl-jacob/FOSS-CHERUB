@@ -84,6 +84,7 @@ class CRAGPipeline:
         repo_path: str,
         reviewer: Optional[Reviewer] = None,
         refiner: Optional[ContextRefiner] = None,
+        calibrate: bool = False,
     ):
         self.db = db
         self.retrievers = retrievers
@@ -91,6 +92,17 @@ class CRAGPipeline:
         self._retrieval_call_count = 0
         self.reviewer = reviewer or Reviewer(db=db)
         self.refiner = refiner or ContextRefiner(token_budget=TOKEN_BUDGET)
+
+        # Apply calibrated thresholds if calibration logs exist and calibration is enabled
+        if calibrate:
+            from crag.evaluation.calibration import calibrate_thresholds
+            calibrated = calibrate_thresholds(db, repository_id=repo_path)
+            if calibrated:
+                self._calibrated_thresholds = calibrated
+            else:
+                self._calibrated_thresholds = None
+        else:
+            self._calibrated_thresholds = None
 
     # ------------------------------------------------------------------
     # Indexing
@@ -573,7 +585,7 @@ class CRAGPipeline:
         # Determine required symbols based on query type
         required_symbols = self._extract_required_symbols(query_text, query_type)
 
-        evaluator = RetrievalEvaluator()
+        evaluator = RetrievalEvaluator(thresholds=self._calibrated_thresholds)
         evaluation = evaluator.evaluate(
             path_candidates=path_candidates,
             fused=fused,

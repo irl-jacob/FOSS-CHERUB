@@ -1,0 +1,94 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "foss-cherub"
+version = "2.0.0"
+description = "AI-powered code review platform with CRAG, AST analysis, and security scanning"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "FOSS-CHERUB Contributors" },
+]
+keywords = [
+    "security",
+    "code-review",
+    "sast",
+    "ast",
+    "taint-analysis",
+    "crag",
+    "rag",
+    "semgrep",
+    "tree-sitter",
+    "qwen",
+    "llm",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Security Professionals",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "black>=23.0.0",
+    "ruff>=0.1.0",
+    "mypy>=1.5.0",
+]
+local-llm = [
+    "transformers>=4.35.0",
+    "torch>=2.0.0",
+]
+ollama = [
+    "ollama>=0.1.0",
+]
+openai = [
+    "openai>=1.0.0",
+]
+all = [
+    "transformers>=4.35.0",
+    "torch>=2.0.0",
+    "ollama>=0.1.0",
+    "openai>=1.0.0",
+]
+
+[project.scripts]
+foss-cherub = "cli.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["crag*", "cli*", "scanner*", "db*", "backend*", "api*"]
+exclude = ["legacy*", "tests*", "data_processing*"]
+
+[tool.setuptools.package-data]
+"crag" = ["*.py"]
+"scanner" = ["*.py"]
+"db" = ["*.py"]
+"backend" = ["*.py"]
+"api" = ["*.py"]
+"cli" = ["*.py"]
+
+[tool.ruff]
+line-length = 100
+select = ["E", "F", "I", "N", "Q", "S", "W"]
+ignore = ["E501", "S101", "S105", "S106", "S107", "S108", "S113"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+
+[tool.mypy]
+python-version = "3.10"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_any_generics = false
