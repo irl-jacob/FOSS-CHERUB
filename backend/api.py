@@ -22,8 +22,7 @@ from scanner.foss_scanner import FOSSCHERUBScanner
 from db.adapter import DatabaseAdapter
 # CRAG subsystem
 from crag.db import CRAGDatabase
-from crag.retrieval.lexical import LexicalRetriever
-from crag.pipeline import CRAGPipeline
+from crag.pipeline import CRAGPipeline, _build_default_retrievers
 
 app = FastAPI(title="FOSS-CHERUB API", version="2.0")
 
@@ -87,12 +86,17 @@ def get_crag_pipeline() -> Optional[CRAGPipeline]:
         from crag.indexing.fts_sync import FTSSync
         FTSSync(_crag_db).ensure_triggers()
 
-        # Build independent retrieval paths
-        lexical = LexicalRetriever(_crag_db)
-        retrievers = {"lexical": lexical}
+        # Build all 4 independent retrieval paths
+        retrievers = _build_default_retrievers(
+            _crag_db, os.getcwd()
+        )
 
-        _crag_pipeline = CRAGPipeline(db=_crag_db, retrievers=retrievers)
-        print("✓ CRAG pipeline initialized")
+        _crag_pipeline = CRAGPipeline(
+            db=_crag_db,
+            retrievers=retrievers,
+            repo_path=os.getcwd(),
+        )
+        print("✓ CRAG pipeline initialized with 4 independent retrieval paths")
     except Exception as e:
         print(f"⚠️  CRAG pipeline initialization failed: {e}")
         _crag_db = None
