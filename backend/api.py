@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 import json
 import sys
+import os
 
 # Add parent directory to path to import from root
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -26,10 +28,7 @@ app.add_middleware(
         "http://localhost:3000",
         "http://localhost:3001",
         "http://localhost:3002",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:3001",
         "http://127.0.0.1:3002",
-        "https://your-vercel-domain.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -37,16 +36,43 @@ app.add_middleware(
     expose_headers=["*"],
 )
 
+# API token protection for state-changing endpoints
+API_TOKEN = os.getenv("FOSS_CHERUB_API_TOKEN")
+
+if API_TOKEN:
+    print("✓ API token enforcement enabled for write endpoints")
+else:
+    print("⚠️  WARNING: FOSS_CHERUB_API_TOKEN not set. Write endpoints are unprotected.")
+
+
+@app.middleware("http")
+async def api_token_middleware(request: Request, call_next):
+    # Allow health and root without token
+    if request.url.path in ("/", "/api/health"):
+        return await call_next(request)
+
+    # If token is configured, require it for state-changing operations
+    if API_TOKEN and request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        auth = request.headers.get("authorization", "")
+        if not auth.startswith("Bearer ") or auth[7:] != API_TOKEN:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+            )
+
+    return await call_next(request)
+
+
 # In-memory store (replace with PostgreSQL in production)
 scans_db: Dict[str, Dict[str, Any]] = {}
 
 # Initialize scanner (adjust paths for your setup)
 DB_CONFIG = {
-    "host": "localhost",
-    "port": 5432,
-    "database": "foss_cherub",
-    "user": "postgres",
-    "password": "",
+    "host": os.getenv("DB_HOST", "localhost"),
+    "port": int(os.getenv("DB_PORT", "5432")),
+    "database": os.getenv("DB_NAME", "foss_cherub"),
+    "user": os.getenv("DB_USER", "postgres"),
+    "password": os.getenv("DB_PASSWORD", ""),
 }
 MODEL_PATH = "/workspace/vulnerability-detection-tool/data_processing/merged_model"
 
@@ -255,4 +281,4 @@ def delete_scan(scan_id: str):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8082)
+    uvicorn.run(app, host="127.0.0.1", port=8082)

@@ -7,17 +7,20 @@ from psycopg2.extras import execute_batch
 import json
 import time
 from datetime import datetime, timedelta
+import os
 import sys
 
 # ========== CONFIGURATION ==========
 API_KEY = os.getenv("NVD_API_KEY")
+if not API_KEY:
+    print("⚠️  WARNING: NVD_API_KEY not set. NVD sync will be rate-limited or unavailable.", file=sys.stderr)
 
 DB_CONFIG = {
     'host': 'foss-cherub-db',
     'port': 5432,
     'database': 'foss_cherub',
     'user': 'postgres',
-    'password': ''
+    'password': os.getenv("DB_PASSWORD", "")
 }
 
 # NVD API 2.0 Endpoint

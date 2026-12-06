@@ -1,4 +1,5 @@
 # db_connector.py - Fixed with transaction handling
+import os
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import json
@@ -13,7 +14,7 @@ class CVEDatabase:
             'port': 5432,
             'database': 'foss_cherub',
             'user': 'postgres',
-            'password': 'fosscherub'
+            'password': os.getenv("DB_PASSWORD", "")
         }
         self.conn = None
         self.connect()

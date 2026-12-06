@@ -21,7 +21,7 @@ if command -v docker &> /dev/null; then
     docker run -d --name foss-cherub-db \
         -e POSTGRES_DB=foss_cherub \
         -e POSTGRES_USER=postgres \
-        -e POSTGRES_PASSWORD= \
+        -e POSTGRES_PASSWORD="${POSTGRES_PASSWORD}" \
         -p 5432:5432 \
         postgres:15 2>/dev/null || echo "Database container already running or failed to start"
     echo "Waiting for database to be ready..."
