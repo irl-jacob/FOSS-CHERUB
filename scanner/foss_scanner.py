@@ -9,6 +9,7 @@ import ast
 import argparse
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+from dataclasses import dataclass, field
 
 import pandas as pd
 from datetime import datetime
@@ -27,6 +28,32 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+# ----------------------------------------------------------------------
+# Typed finding schema
+# ----------------------------------------------------------------------
+@dataclass
+class Finding:
+    """Common finding schema used across scanner, CRAG, and API layers."""
+
+    id: Optional[str] = None
+    scan_id: Optional[str] = None
+    repository_id: Optional[str] = None
+    source: str = ""
+    cwe_id: Optional[str] = None
+    severity: Optional[str] = None
+    file_path: str = ""
+    line_number: int = 0
+    code_snippet: Optional[str] = None
+    taint_flow: Optional[str] = None
+    primary_language: Optional[str] = None
+    retrieval_state: str = "NOT_RETRIEVED"
+    retrieval_score: Optional[float] = None
+    evidence_ids: List[str] = field(default_factory=list)
+    llm_conclusion: Optional[str] = None
+    llm_confidence: Optional[float] = None
+    verification_status: str = "unverified"
 
 
 # ----------------------------------------------------------------------
@@ -408,21 +435,58 @@ class FOSSCHERUBScanner:
     - PostgreSQL CVE/CWE enrichment
     """
 
-    def __init__(self, db_config, model_path: str):
+    def __init__(self, db_config=None, model_path: Optional[str] = None):
         self.model_path = model_path
+        self.qwen_tokenizer = None
+        self.qwen_model = None
+        self.device = None
+        self._model_loaded = False
 
         logger.info("=" * 60)
         logger.info("FOSS-CHERUB Scanner v2.0 (Multi-language Taint Tracking)")
         logger.info("=" * 60)
 
-        if not os.path.isdir(self.model_path):
-            raise RuntimeError(f"Model path does not exist: {self.model_path}")
-
         self.db_conn = None
-        self._init_ai_model()
         self._init_mappings()
         self.taint_tracker = MultiLanguageTaintTracker()
         self._create_semgrep_taint_rules()
+
+    def _ensure_model_loaded(self) -> bool:
+        """Lazily load the Qwen model on first use. Returns False if unavailable."""
+        if self._model_loaded:
+            return self.qwen_model is not None
+
+        if not self.model_path or not os.path.isdir(self.model_path):
+            logger.warning(
+                f"⚠️  Model path not found: {self.model_path}. "
+                "LLM features will be unavailable."
+            )
+            self._model_loaded = True
+            return False
+
+        try:
+            logger.info(f"Loading Qwen model from: {self.model_path}")
+            self.qwen_tokenizer = AutoTokenizer.from_pretrained(
+                self.model_path,
+                trust_remote_code=True,
+            )
+            self.qwen_model = AutoModelForCausalLM.from_pretrained(
+                self.model_path,
+                torch_dtype=torch.float16,
+                device_map="auto",
+                trust_remote_code=True,
+            )
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            logger.info(f"Qwen model loaded on {self.device}")
+        except Exception as e:
+            logger.error(f"Model initialization failed: {e}")
+            self.qwen_model = None
+            self.qwen_tokenizer = None
+            self.device = None
+        finally:
+            self._model_loaded = True
+
+        return self.qwen_model is not None
 
     def _create_semgrep_taint_rules(self):
         """Create custom taint-mode rules for Semgrep."""
@@ -573,26 +637,6 @@ rules:
         logger.info(f"Created Semgrep taint rules: {self.semgrep_taint_rules_file}")
 
 
-
-    def _init_ai_model(self):
-        """Load Qwen model."""
-        try:
-            logger.info(f"Loading Qwen model from: {self.model_path}")
-            self.qwen_tokenizer = AutoTokenizer.from_pretrained(
-                self.model_path,
-                trust_remote_code=True,
-            )
-            self.qwen_model = AutoModelForCausalLM.from_pretrained(
-                self.model_path,
-                torch_dtype=torch.float16,
-                device_map="auto",
-                trust_remote_code=True,
-            )
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            logger.info(f"Qwen model loaded on {self.device}")
-        except Exception as e:
-            logger.error(f"Model initialization failed: {e}")
-            raise
 
     def _init_mappings(self):
         """Initialize language and CWE mappings."""

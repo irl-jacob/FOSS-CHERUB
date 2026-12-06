@@ -1,0 +1,43 @@
+# FOSS-CHERUB root requirements.txt
+# Consolidated dependency manifest — compatibility matrix validated.
+#
+# Versions are pinned to those already proven in the repository or adjacent
+# minor versions. Heavy local inference dependencies (transformers, torch,
+# ollama, openai) are optional and installed via extras only.
+
+# Core web framework
+fastapi==0.104.1
+uvicorn==0.24.0
+pydantic==2.5.0
+python-multipart==0.0.6
+
+# Database
+GitPython==3.1.40
+
+# Static analysis (semgrep invoked via subprocess; system binary acceptable)
+semgrep==1.50.0
+
+# AST parsing (tree-sitter core + language grammars must match)
+tree-sitter==0.22.0
+tree-sitter-python==0.22.0
+tree-sitter-javascript==0.22.0
+tree-sitter-java==0.22.0
+tree-sitter-c==0.22.0
+tree-sitter-cpp==0.22.0
+
+# Data / numerics
+numpy==1.24.3
+pandas==2.0.3
+
+# Embeddings (optional — only required for semantic retrieval)
+sentence-transformers==2.2.2
+
+# Testing
+pytest==8.0.0
+pytest-asyncio==0.23.0
+
+# Optional heavy inference dependencies — install via extras:
+#   pip install ".[local-llm]"     # transformers, torch (Qwen adapter)
+#   pip install ".[ollama]"        # ollama Python client
+#   pip install ".[openai]"        # openai Python client
+#   pip install ".[all]"           # all optional inference deps

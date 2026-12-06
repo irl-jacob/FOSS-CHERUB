@@ -16,8 +16,10 @@ import os
 # Add parent directory to path to import from root
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-# Import your scanner
-from foss_scanner import FOSSCHERUBScanner  # Your scanner class
+# Import scanner from canonical scanner/ package
+from scanner.foss_scanner import FOSSCHERUBScanner
+# Import canonical DB adapter
+from db.adapter import DatabaseAdapter
 
 app = FastAPI(title="FOSS-CHERUB API", version="2.0")
 
@@ -25,8 +27,6 @@ app = FastAPI(title="FOSS-CHERUB API", version="2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:3001",
         "http://localhost:3002",
         "http://127.0.0.1:3002",
     ],
@@ -63,20 +63,42 @@ async def api_token_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# In-memory store (replace with PostgreSQL in production)
+# Canonical database adapter (SQLite by default, PostgreSQL optional)
+db_adapter = DatabaseAdapter()
+
+# In-memory store for scan status during transition (will migrate to DB)
 scans_db: Dict[str, Dict[str, Any]] = {}
 
-# Initialize scanner (adjust paths for your setup)
-DB_CONFIG = {
-    "host": os.getenv("DB_HOST", "localhost"),
-    "port": int(os.getenv("DB_PORT", "5432")),
-    "database": os.getenv("DB_NAME", "foss_cherub"),
-    "user": os.getenv("DB_USER", "postgres"),
-    "password": os.getenv("DB_PASSWORD", ""),
-}
-MODEL_PATH = "/workspace/vulnerability-detection-tool/data_processing/merged_model"
+# Scanner is lazily loaded on first use — no crash at import if model missing
+_scanner: Optional[FOSSCHERUBScanner] = None
+MODEL_PATH = os.getenv(
+    "FOSS_CHERUB_MODEL_PATH",
+    "data_processing/merged_model",
+)
 
-scanner = FOSSCHERUBScanner(DB_CONFIG, MODEL_PATH)
+
+def get_scanner() -> Optional[FOSSCHERUBScanner]:
+    """Lazy-load scanner on first use. Returns None if model unavailable."""
+    global _scanner
+    if _scanner is None:
+        if not os.path.isdir(MODEL_PATH):
+            print(
+                f"⚠️  Model path not found: {MODEL_PATH}. "
+                "Scanner will be unavailable until model is provided."
+            )
+            return None
+        try:
+            _scanner = FOSSCHERUBScanner(None, MODEL_PATH)
+            print("✓ Scanner initialized lazily")
+        except Exception as e:
+            print(f"⚠️  Scanner initialization failed: {e}")
+            return None
+    return _scanner
+
+
+@app.on_event("startup")
+async def startup_event():
+    print("✓ API ready (scanner will load on first scan)")
 
 
 class ScanRequest(BaseModel):
@@ -97,26 +119,29 @@ def root():
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "healthy", "service": "FOSS-CHERUB API"}
+    scanner_available = get_scanner() is not None
+    return {
+        "status": "healthy",
+        "service": "FOSS-CHERUB API",
+        "scanner_available": scanner_available,
+    }
 
 
 @app.get("/api/db/status")
 def check_db_status():
-    """Check CVE database connection status."""
+    """Check database connection status."""
     try:
-        # Test database connection
-        test_result = scanner.query_cve_database("CWE-89")
-        db_status = "connected" if scanner.db_conn else "disconnected"
+        version = db_adapter.get_schema_version()
         return {
-            "database": db_status,
-            "test_query_results": len(test_result),
-            "sample_cve": test_result[0] if test_result else None
+            "database": "connected",
+            "schema_version": version,
+            "adapter": "sqlite" if not db_adapter.use_postgres else "postgres",
         }
     except Exception as e:
         return {
             "database": "error",
             "error": str(e),
-            "test_query_results": 0
+            "schema_version": 0,
         }
 
 
@@ -182,13 +207,29 @@ async def upload_scan(
 def run_scan_task(scan_id: str, target_path: str, is_upload: bool) -> None:
     """Background task to run the actual scan."""
     try:
+        scanner = get_scanner()
+        if scanner is None:
+            scans_db[scan_id].update(
+                {
+                    "status": "failed",
+                    "error": "Scanner unavailable: model path not found or initialization failed",
+                }
+            )
+            return
+
         # Clone Git repo into a temp directory if not an uploaded archive
         work_dir = target_path
         if not is_upload:
             temp_dir = tempfile.mkdtemp()
             import git
 
-            git.Repo.clone_from(target_path, temp_dir, depth=1, single_branch=True, no_checkout=False)
+            git.Repo.clone_from(
+                target_path,
+                temp_dir,
+                depth=1,
+                single_branch=True,
+                no_checkout=False,
+            )
             work_dir = temp_dir
 
         # Run scanner
@@ -250,24 +291,29 @@ def get_finding_mitigation(scan_id: str, finding_id: int):
     """Get AI-generated mitigation for a specific finding."""
     if scan_id not in scans_db:
         raise HTTPException(status_code=404, detail="Scan not found")
-    
+
     findings = scans_db[scan_id]["findings"]
     if finding_id < 0 or finding_id >= len(findings):
         raise HTTPException(status_code=404, detail="Finding not found")
-    
+
     finding = findings[finding_id]
-    
+
     # Generate AI mitigation using the scanner's Qwen model
+    scanner = get_scanner()
+    if scanner is None:
+        return {"mitigation": "Scanner unavailable: model not loaded."}
+
     try:
         mitigation = scanner.generate_mitigation(
             finding.get("vulnerability", ""),
             finding.get("code_snippet", ""),
             finding.get("cwe_id", ""),
-            finding.get("primary_language", "")
+            finding.get("primary_language", ""),
         )
         return {"mitigation": mitigation}
     except Exception as e:
         return {"mitigation": f"Error generating mitigation: {str(e)}"}
+
 
 @app.delete("/api/scans/{scan_id}")
 def delete_scan(scan_id: str):
