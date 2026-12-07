@@ -3,10 +3,13 @@
 Non-interactive commands for scripting and CI. When stdout is piped,
 output is machine-readable (JSON/SARIF); when attached to a TTY, Rich
 formatting is used.
+
+When invoked with no arguments in an interactive terminal, launches the
+Textual TUI instead.
 """
 
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
@@ -107,6 +110,16 @@ app.add_typer(calibrate_app, name="calibrate")
 
 
 def main() -> None:
+    """Entry point for the CLI.
+
+    When invoked with no arguments in an interactive terminal, launches the
+    Textual TUI. Otherwise, runs the Typer CLI with subcommands.
+    """
+    if len(sys.argv) == 1 and sys.stdout.isatty():
+        from app.tui.app import FossCherubApp
+
+        FossCherubApp().run()
+        return
     app()
 
 
