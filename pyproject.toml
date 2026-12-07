@@ -63,11 +63,17 @@ ollama = [
 openai = [
     "openai>=1.0.0",
 ]
+web = [
+    "fastapi>=0.104.1",
+    "uvicorn>=0.24.0",
+]
 all = [
     "transformers>=4.35.0",
     "torch>=2.0.0",
     "ollama>=0.1.0",
     "openai>=1.0.0",
+    "fastapi>=0.104.1",
+    "uvicorn>=0.24.0",
 ]
 
 [project.scripts]
@@ -75,14 +81,13 @@ foss-cherub = "app.cli.main:main"
 foss-cherub-tui = "app.tui.app:main"
 
 [tool.setuptools.packages.find]
-include = ["crag*", "cli*", "app*", "scanner*", "db*", "backend*"]
+include = ["crag*", "cli*", "app*", "scanner*", "db*"]
 exclude = ["legacy*", "tests*", "data_processing*", "archive*"]
 
 [tool.setuptools.package-data]
 "crag" = ["*.py"]
 "scanner" = ["*.py"]
 "db" = ["*.py"]
-"backend" = ["*.py"]
 "cli" = ["*.py"]
 "app" = ["*.py"]
 
