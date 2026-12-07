@@ -22,8 +22,12 @@ try:
     import tree_sitter_cpp as tscpp
 
     TREE_SITTER_AVAILABLE = True
-except ImportError:
+    TREE_SITTER_IMPORT_ERROR: Optional[str] = None
+except ImportError as exc:
+    Language = None  # type: ignore[assignment,misc]
+    Parser = None  # type: ignore[assignment,misc]
     TREE_SITTER_AVAILABLE = False
+    TREE_SITTER_IMPORT_ERROR = str(exc)
 
 # Language extensions mapping
 EXTENSION_TO_LANG: Dict[str, str] = {
@@ -42,26 +46,36 @@ EXTENSION_TO_LANG: Dict[str, str] = {
     ".hxx": "cpp",
 }
 
-# Supported languages for tree-sitter
-TREE_SITTER_LANGS: Dict[str, Tuple] = {
-    "python": (tspython, "python"),
-    "javascript": (tsjs, "javascript"),
-    "java": (tsjava, "java"),
-    "c": (tsc, "c"),
-    "cpp": (tscpp, "cpp"),
-}
+# Supported languages for tree-sitter (populated only when tree-sitter is installed)
+TREE_SITTER_LANGS: Dict[str, Tuple] = (
+    {
+        "python": (tspython, "python"),
+        "javascript": (tsjs, "javascript"),
+        "java": (tsjava, "java"),
+        "c": (tsc, "c"),
+        "cpp": (tscpp, "cpp"),
+    }
+    if TREE_SITTER_AVAILABLE
+    else {}
+)
 
 
 class TreeSitterExtractor:
     """AST-aware extractor for code units, symbols, imports, and calls."""
 
     def __init__(self):
-        self.parsers: Dict[str, Parser] = {}
+        self.parsers: Dict[str, "Parser"] = {}
         self.available = False
+        self.unavailable_reason: Optional[str] = None
         self._init_parsers()
 
     def _init_parsers(self):
         if not TREE_SITTER_AVAILABLE:
+            self.unavailable_reason = (
+                "Tree-sitter parsers are unavailable "
+                f"({TREE_SITTER_IMPORT_ERROR or 'missing tree_sitter packages'}). "
+                "Install tree-sitter and language grammars to enable AST extraction."
+            )
             return
         try:
             from tree_sitter import Language, Parser

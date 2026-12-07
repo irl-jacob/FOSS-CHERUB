@@ -6,11 +6,8 @@ All commands are local-first; no mandatory cloud infrastructure.
 """
 
 import argparse
-import asyncio
-import json
 import os
 import sys
-from typing import Optional
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,11 +26,8 @@ from crag.config import (
     WEB_SEARCH_ENABLED,
 )
 from crag.db import CRAGDatabase
-from crag.indexing.coordinator import IndexingCoordinator
-from crag.llm.providers import create_chat_model, create_embedding_model
 from crag.pipeline import CRAGPipeline, _build_default_retrievers
-from crag.review import Reviewer
-from crag.security import is_authorized_root, redact_snippet, validate_path
+from crag.security import is_authorized_root, validate_path
 import logging
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL.upper(), logging.INFO))
@@ -92,8 +86,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     pipeline = _get_pipeline(args.repo_path)
     print(f"🔍 Scanning repository: {args.repo_path}")
 
-    scanner = pipeline.db  # CRAGDatabase wraps db_adapter
-    # Use the scanner from the pipeline if available
+    # Use the scanner if available
     try:
         from scanner.foss_scanner import FOSSCHERUBScanner
 

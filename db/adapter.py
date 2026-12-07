@@ -50,6 +50,9 @@ class DatabaseAdapter:
             self.conn = sqlite3.connect(self.db_path)
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.row_factory = sqlite3.Row
+            from db.migrations import apply_migrations
+
+            apply_migrations(self.conn, self.db_path)
 
     def get_connection(self):
         return self.conn
@@ -609,6 +612,146 @@ class DatabaseAdapter:
             ),
         )
         return self._lastrowid(cur)
+
+    # ------------------------------------------------------------------
+    # Review sessions
+    # ------------------------------------------------------------------
+    def create_review(
+        self,
+        repository_id: str,
+        repository_path: str,
+        snapshot_id: Optional[str] = None,
+        workflow: str = "finding",
+        status: str = "running",
+        title: Optional[str] = None,
+        base_commit: Optional[str] = None,
+        head_commit: Optional[str] = None,
+        changed_files: Optional[List[str]] = None,
+    ) -> str:
+        review_id = self._new_id()
+        self._execute(
+            """
+            INSERT INTO reviews
+                (id, repository_id, repository_path, snapshot_id, workflow,
+                 status, title, base_commit, head_commit, changed_files)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                review_id,
+                repository_id,
+                repository_path,
+                snapshot_id,
+                workflow,
+                status,
+                title,
+                base_commit,
+                head_commit,
+                json.dumps(changed_files) if changed_files else None,
+            ),
+        )
+        return review_id
+
+    def update_review(
+        self,
+        review_id: str,
+        status: Optional[str] = None,
+        verdict: Optional[str] = None,
+        confidence: Optional[float] = None,
+        severity: Optional[str] = None,
+        cwe_id: Optional[str] = None,
+        file_path: Optional[str] = None,
+        line_number: Optional[int] = None,
+        llm_reasoning: Optional[str] = None,
+        llm_conclusion: Optional[str] = None,
+        evidence_citations: Optional[List[str]] = None,
+        verification_status: Optional[str] = None,
+        completed_at: Optional[str] = None,
+    ) -> None:
+        fields: List[str] = []
+        params: List[Any] = []
+        if status is not None:
+            fields.append("status = ?")
+            params.append(status)
+        if verdict is not None:
+            fields.append("verdict = ?")
+            params.append(verdict)
+        if confidence is not None:
+            fields.append("confidence = ?")
+            params.append(confidence)
+        if severity is not None:
+            fields.append("severity = ?")
+            params.append(severity)
+        if cwe_id is not None:
+            fields.append("cwe_id = ?")
+            params.append(cwe_id)
+        if file_path is not None:
+            fields.append("file_path = ?")
+            params.append(file_path)
+        if line_number is not None:
+            fields.append("line_number = ?")
+            params.append(line_number)
+        if llm_reasoning is not None:
+            fields.append("llm_reasoning = ?")
+            params.append(llm_reasoning)
+        if llm_conclusion is not None:
+            fields.append("llm_conclusion = ?")
+            params.append(llm_conclusion)
+        if evidence_citations is not None:
+            fields.append("evidence_citations = ?")
+            params.append(json.dumps(evidence_citations))
+        if verification_status is not None:
+            fields.append("verification_status = ?")
+            params.append(verification_status)
+        if completed_at is not None:
+            fields.append("completed_at = ?")
+            params.append(completed_at)
+        if not fields:
+            return
+        params.append(review_id)
+        self._execute(
+            f"UPDATE reviews SET {', '.join(fields)} WHERE id = ?",
+            tuple(params),
+        )
+
+    def get_review(self, review_id: str) -> Optional[Dict[str, Any]]:
+        cur = self._execute("SELECT * FROM reviews WHERE id = ?", (review_id,))
+        row = self._fetchone(cur)
+        if row and row.get("evidence_citations"):
+            row["evidence_citations"] = self._parse_json(row.get("evidence_citations"))
+        if row and row.get("changed_files"):
+            row["changed_files"] = self._parse_json(row.get("changed_files"))
+        return row
+
+    def list_reviews(
+        self,
+        repository_id: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        if repository_id is not None:
+            cur = self._execute(
+                """
+                SELECT * FROM reviews
+                WHERE repository_id = ?
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (repository_id, limit, offset),
+            )
+        else:
+            cur = self._execute(
+                """
+                SELECT * FROM reviews
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            )
+        results = self._fetchall(cur)
+        for r in results:
+            r["evidence_citations"] = self._parse_json(r.get("evidence_citations"))
+            r["changed_files"] = self._parse_json(r.get("changed_files"))
+        return results
 
     # ------------------------------------------------------------------
     # Schema version

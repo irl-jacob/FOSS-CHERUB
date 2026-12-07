@@ -23,6 +23,12 @@ keywords = [
     "tree-sitter",
     "qwen",
     "llm",
+    "typer",
+    "textual",
+]
+dependencies = [
+    "typer>=0.12.0",
+    "rich>=13.0.0",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -64,19 +70,20 @@ all = [
 ]
 
 [project.scripts]
-foss-cherub = "cli.__main__:main"
+foss-cherub = "app.cli.main:main"
+foss-cherub-tui = "app.tui.app:main"
 
 [tool.setuptools.packages.find]
-include = ["crag*", "cli*", "scanner*", "db*", "backend*", "api*"]
-exclude = ["legacy*", "tests*", "data_processing*"]
+include = ["crag*", "cli*", "app*", "scanner*", "db*", "backend*"]
+exclude = ["legacy*", "tests*", "data_processing*", "archive*"]
 
 [tool.setuptools.package-data]
 "crag" = ["*.py"]
 "scanner" = ["*.py"]
 "db" = ["*.py"]
 "backend" = ["*.py"]
-"api" = ["*.py"]
 "cli" = ["*.py"]
+"app" = ["*.py"]
 
 [tool.ruff]
 line-length = 100

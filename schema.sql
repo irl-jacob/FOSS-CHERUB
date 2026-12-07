@@ -229,3 +229,37 @@ CREATE TABLE IF NOT EXISTS retrieval_eval_logs (
     retrieved_count INTEGER,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ==================== Review Sessions ====================
+-- Dedicated persistent review history, separate from scans (one-off static
+-- analysis runs) and retrieval_eval_logs (telemetry). A review session is the
+-- user-facing unit of work: a diff-driven or finding-driven review with an
+-- LLM verdict, evidence citations, and a verification status.
+CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY,                    -- uuid4
+    repository_id TEXT NOT NULL REFERENCES repositories(id),
+    repository_path TEXT NOT NULL,          -- denormalized for UI convenience
+    snapshot_id TEXT REFERENCES snapshots(id),
+    workflow TEXT NOT NULL,                 -- diff | finding
+    status TEXT NOT NULL,                   -- running | completed | failed
+    title TEXT,
+    base_commit TEXT,                       -- for diff reviews
+    head_commit TEXT,                       -- for diff reviews
+    changed_files TEXT,                     -- JSON array
+    verdict TEXT,                           -- vulnerable | false_positive | uncertain | unverified
+    confidence REAL,
+    severity TEXT,
+    cwe_id TEXT,
+    file_path TEXT,
+    line_number INTEGER,
+    llm_reasoning TEXT,
+    llm_conclusion TEXT,
+    evidence_citations TEXT,                -- JSON array
+    verification_status TEXT,               -- unverified | verified | false_positive
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_reviews_repo ON reviews(repository_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_status ON reviews(status);
+CREATE INDEX IF NOT EXISTS idx_reviews_verdict ON reviews(verdict);
+CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC);

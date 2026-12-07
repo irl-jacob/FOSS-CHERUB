@@ -215,6 +215,41 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
         );
         """,
     ),
+    (
+        2,
+        "Review sessions: dedicated persistent review history separate from "
+        "scans and retrieval eval logs",
+        """
+        CREATE TABLE IF NOT EXISTS reviews (
+            id TEXT PRIMARY KEY,
+            repository_id TEXT NOT NULL REFERENCES repositories(id),
+            repository_path TEXT NOT NULL,
+            snapshot_id TEXT REFERENCES snapshots(id),
+            workflow TEXT NOT NULL,              -- diff | finding
+            status TEXT NOT NULL,                -- running | completed | failed
+            title TEXT,
+            base_commit TEXT,
+            head_commit TEXT,
+            changed_files TEXT,                  -- JSON array
+            verdict TEXT,                        -- vulnerable | false_positive | uncertain | unverified
+            confidence REAL,
+            severity TEXT,
+            cwe_id TEXT,
+            file_path TEXT,
+            line_number INTEGER,
+            llm_reasoning TEXT,
+            llm_conclusion TEXT,
+            evidence_citations TEXT,             -- JSON array
+            verification_status TEXT,            -- unverified | verified | false_positive
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            completed_at TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_reviews_repo ON reviews(repository_id);
+        CREATE INDEX IF NOT EXISTS idx_reviews_status ON reviews(status);
+        CREATE INDEX IF NOT EXISTS idx_reviews_verdict ON reviews(verdict);
+        CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC);
+        """,
+    ),
 ]
 
 
@@ -223,39 +258,60 @@ def get_db_path(conn: sqlite3.Connection) -> str:
     return conn.execute("PRAGMA database_list").fetchone()[2]
 
 
+def _is_memory_db(db_path: str) -> bool:
+    return not db_path or db_path == ":memory:" or db_path.startswith("file::memory:")
+
+
 def backup_database(db_path: str) -> str:
     """Create a timestamped backup of the database file before migration.
 
     Returns the backup path. Raises if the source file does not exist.
     """
-    if not os.path.exists(db_path):
+    if _is_memory_db(db_path) or not os.path.exists(db_path):
         raise FileNotFoundError(f"Database file not found: {db_path}")
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     backup_path = f"{db_path}.bak.{timestamp}"
     shutil.copy2(db_path, backup_path)
     return backup_path
 
 
+def restore_backup(db_path: str, backup_path: str) -> None:
+    """Restore a SQLite database file from a backup."""
+    if not os.path.exists(backup_path):
+        raise FileNotFoundError(f"Backup file not found: {backup_path}")
+    shutil.copy2(backup_path, db_path)
+
+
 def get_current_version(conn: sqlite3.Connection) -> int:
     """Return the current schema version, or 0 if not initialized."""
-    row = conn.execute(
-        "SELECT MAX(version) FROM schema_version"
+    table_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
     ).fetchone()
+    if not table_exists:
+        return 0
+    row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
     return row[0] if row and row[0] is not None else 0
 
 
-def apply_migrations(conn: sqlite3.Connection, db_path: str, target_version: int | None = None) -> int:
+def apply_migrations(
+    conn: sqlite3.Connection,
+    db_path: str,
+    target_version: int | None = None,
+    migrations: List[Tuple[int, str, str]] | None = None,
+) -> int:
     """Apply pending migrations up to target_version (or latest if None).
 
     Each migration runs inside its own transaction. A backup is taken before
-    the first migration in a batch. On failure, the transaction is rolled back
-    and the error is re-raised.
+    the first migration in a batch for file-backed databases. On failure, the
+    transaction is rolled back (and the file backup is restored if present)
+    before re-raising.
 
     Returns the new schema version.
     """
+    migration_list = MIGRATIONS if migrations is None else migrations
     current = get_current_version(conn)
-    pending = [m for m in MIGRATIONS if m[0] > current]
+    pending = [m for m in migration_list if m[0] > current]
 
     if target_version is not None:
         pending = [m for m in pending if m[0] <= target_version]
@@ -263,29 +319,29 @@ def apply_migrations(conn: sqlite3.Connection, db_path: str, target_version: int
     if not pending:
         return current
 
-    # Backup before any migration in this batch
-    backup_path = backup_database(db_path)
+    # Backup before any migration in this batch (skip for :memory: or brand-new empty files)
+    backup_path: str | None = None
+    if not _is_memory_db(db_path) and os.path.exists(db_path) and os.path.getsize(db_path) > 0:
+        backup_path = backup_database(db_path)
 
-    try:
-        for version, description, sql in pending:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                conn.executescript(sql)
-                conn.execute(
-                    "INSERT INTO schema_version (version, description) VALUES (?, ?)",
-                    (version, description),
-                )
+    for version, description, sql in pending:
+        try:
+            # Ensure no lingering transaction before executescript, then run atomically
+            if conn.in_transaction:
                 conn.commit()
-            except Exception:
+            conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\nCOMMIT;")
+            conn.execute(
+                "INSERT INTO schema_version (version, description) VALUES (?, ?)",
+                (version, description),
+            )
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
                 conn.rollback()
-                # Restore from backup on failure
-                if os.path.exists(backup_path):
-                    shutil.copy2(backup_path, db_path)
-                raise
-        return get_current_version(conn)
-    except Exception:
-        # Ensure backup is preserved for inspection
-        raise
+            if backup_path and os.path.exists(backup_path) and not _is_memory_db(db_path):
+                restore_backup(db_path, backup_path)
+            raise
+    return get_current_version(conn)
 
 
 def migrate(db_path: str, target_version: int | None = None) -> int:
@@ -301,4 +357,11 @@ def migrate(db_path: str, target_version: int | None = None) -> int:
         conn.close()
 
 
-__all__ = ["MIGRATIONS", "backup_database", "get_current_version", "apply_migrations", "migrate"]
+__all__ = [
+    "MIGRATIONS",
+    "backup_database",
+    "restore_backup",
+    "get_current_version",
+    "apply_migrations",
+    "migrate",
+]

@@ -18,11 +18,9 @@ from typing import Any, Dict, List, Optional
 
 from crag.db import CRAGDatabase
 from crag.pipeline import CRAGPipeline
-from crag.retrieval.historical import HistoricalRetriever
 from crag.retrieval.lexical import LexicalRetriever
 from crag.retrieval.semantic import SemanticRetriever
-from crag.retrieval.structural import StructuralRetriever
-from crag.retrieval.fusion import fuse_candidates, deduplicate_candidates, rerank_with_structural_boost
+from crag.retrieval.fusion import fuse_candidates
 from crag.indexing.coordinator import IndexingCoordinator
 
 
@@ -110,7 +108,7 @@ class RetrievalBenchmark:
 
         retrieved_paths = set()
         for u in retrieved_units[:k]:
-            retrieved_paths.add(f"{u['path']}:{u['start_line']}-{u['end_line']}")
+            retrieved_paths.add(u["path"])
 
         gt_paths = set()
         for gt in ground_truth_units:

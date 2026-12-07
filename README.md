@@ -1,257 +1,176 @@
 <h1 align="center">FOSS-CHERUB</h1>
 
 <p align="center">
-  <strong>AI-powered vulnerability scanner with AST analysis for open-source projects</strong>
+  <strong>Local-first AI-powered code review and vulnerability scanner with AST analysis and Corrective RAG</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/irl-jacob/FOSS-CHERUB/commits/main">
-    <img src="https://img.shields.io/github/last-commit/irl-jacob/FOSS-CHERUB?style=flat-square" alt="Last Commit">
-  </a>
-  <a href="https://github.com/irl-jacob/FOSS-CHERUB/stargazers">
-    <img src="https://img.shields.io/github/stars/irl-jacob/FOSS-CHERUB?style=flat-square" alt="Stars">
-  </a>
-  <a href="https://github.com/irl-jacob/FOSS-CHERUB/issues">
-    <img src="https://img.shields.io/github/issues/irl-jacob/FOSS-CHERUB?style=flat-square" alt="Issues">
-  </a>
-  <img src="https://img.shields.io/badge/python-3.8+-blue?style=flat-square&logo=python" alt="Python">
-</p>
-
-<p align="center">
-  Proactively identify and mitigate security risks in your FOSS dependencies and codebases using advanced LLM-powered analysis and Abstract Syntax Tree inspection.
+  <img src="https://img.shields.io/badge/python-3.10+-blue?style=flat-square&logo=python" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/database-SQLite-003B57?style=flat-square&logo=sqlite" alt="SQLite">
+  <img src="https://img.shields.io/badge/frontend-Next.js%2016-black?style=flat-square&logo=next.js" alt="Next.js">
 </p>
 
 ---
 
-## Why FOSS-CHERUB?
+## Product Vision
 
-Traditional vulnerability scanners rely on signature-based detection and miss context-aware security issues. FOSS-CHERUB combines:
-
-- **LLM-powered analysis** using fine-tuned Qwen2.5-Coder models for intelligent vulnerability detection
-- **AST-based taint tracking** across Python, JavaScript, Java, and C/C++ for precise data flow analysis
-- **Real-time NVD synchronization** to stay current with the latest CVE disclosures
-- **Actionable remediation** with code quality improvements, safer alternatives, and compliance mapping
-
-Perfect for security teams who need more than pattern matching and developers who want to ship secure code faster.
+FOSS-CHERUB is a local-first security scanning and code review platform designed to run on a developer workstation without mandatory cloud services, databases, or microservices. It combines static analysis (Semgrep + multi-language tree-sitter AST & taint tracking) with a Corrective Retrieval-Augmented Generation (CRAG) pipeline and configurable local or hosted LLMs.
 
 ---
 
-## Demo
+## Architecture (Local-First)
 
-https://github.com/user-attachments/assets/e47e007d-2e34-4a18-92a1-ef3fc02388aa
-
-<details>
-<summary>View Screenshots</summary>
-
-<img width="1810" alt="Dashboard Overview" src="https://github.com/user-attachments/assets/4a0c8a5b-e263-49bc-b0c3-82396e7ff759" />
-<img width="1811" alt="Vulnerability Analysis" src="https://github.com/user-attachments/assets/0458e013-d71c-40ab-8bdc-0344174f3ff0" />
-
-</details>
-
----
-
-## Features
-
-| Feature | Description |
-|---------|-------------|
-| **AI-Powered Scanning** | Fine-tuned Qwen2.5-Coder model detects context-aware vulnerabilities |
-| **Multi-Language AST** | Taint analysis for Python, JavaScript, Java, C/C++ with tree-sitter |
-| **CVE/CWE Integration** | Real-time NVD sync and automatic CWE classification |
-| **Code Quality Analysis** | Complexity metrics, refactoring suggestions, and maintainability scoring |
-| **Compliance Mapping** | OWASP Top 10, PCI DSS, SOC 2 violation detection |
-| **Interactive Dashboard** | Next.js + React UI with FastAPI backend for real-time insights |
-| **Remediation Priority** | Intelligent scoring based on severity, exploitability, and business impact |
-| **Docker Ready** | One-command deployment with PostgreSQL persistence |
-
+- **Zero-config SQLite persistence** (`db/adapter.py`, `db/migrations.py`, `schema.sql`): Stores repositories, snapshots, scans, findings, AST code units, symbols, import/call edges, embeddings, FTS5 full-text index, and retrieval evaluation logs in a single local SQLite file (`foss_cherub.db` by default). Automatic schema backups and transactional migrations run on connection.
+- **Static & Taint Scanner** (`scanner/foss_scanner.py`): Combines Semgrep rules, tree-sitter AST parsing and multi-language taint tracking (Python, JavaScript/TypeScript, Java, C, C++), and optional local Qwen2.5-Coder inference.
+- **CRAG Subsystem** (`crag/`):
+  - **AST-aware indexing** (`crag/indexing/`): Git-aware incremental indexing, tree-sitter unit/symbol/call/import extraction, and SQLite FTS5 sync.
+  - **Hybrid retrieval & RRF fusion** (`crag/retrieval/`): Lexical (FTS5), semantic (embeddings), structural (call/import graph), and historical (git) retrieval paths combined via Reciprocal Rank Fusion.
+  - **Evaluation, correction & refinement** (`crag/evaluation/`, `crag/refinement/`, `crag/pipeline.py`): Evaluates retrieval quality (`CORRECT` / `AMBIGUOUS` / `INCORRECT`), runs bounded corrective rounds, refines context within token budgets, and composes grounded LLM reviews (`crag/review.py`).
+- **CLI** (`cli/__main__.py`): Entrypoint `foss-cherub` (`python -m cli`) for `index`, `scan`, `review-diff`, `review-finding`, `config`, and `calibrate`.
+- **Web Dashboard** (`backend/api.py` + `foss-cherub-ui/`): FastAPI backend on `127.0.0.1:8082` and Next.js 16 / React 19 UI on `http://localhost:3002`.
 
 ---
 
-## Tech Stack
+## Installation & Setup
 
-**Backend:** Python 3.8+ | FastAPI | PostgreSQL | Transformers (Qwen2.5-Coder) | tree-sitter  
-**Frontend:** Next.js | React | TypeScript  
-**DevOps:** Docker | Docker Compose  
-**Analysis:** NumPy | Pandas | Pydantic | AST parsers
----
+### Prerequisites
 
-## Quick Start
+- Python `3.10+`
+- Node.js `18+` & `npm` (for the web UI)
+- Optional: `semgrep` CLI, `ollama` (for local LLM inference)
 
-**Prerequisites:** Docker and Git
+### Backend & CLI Setup
 
 ```bash
-# Clone and start
-git clone https://github.com/irl-jacob/FOSS-CHERUB.git
-cd FOSS-CHERUB
-sh start-all.sh
+python3 -m venv .venv
+source .venv/bin/activate
 
-# Access the application
-# Frontend: http://localhost:3002
-# Backend:  http://localhost:8082
-```
-
-**Using Docker Compose:**
-```bash
-docker-compose up -d
-```
-
-**Pre-built Images:**
-- Application: [jacpacd/mal-ai](https://hub.docker.com/r/jacpacd/mal-ai)
-- Database: [jacpacd/postgres](https://hub.docker.com/r/jacpacd/postgres)
-
-**Fine-tuned Model:**
-- [Qwen2.5-Coder:7B on Hugging Face](https://huggingface.co/jacpacd/Foss-Cherub-Vuln-Detector)
-
----
-
-## Configuration
-
-Create a `.env` file in the root directory:
-
-| Variable | Description | Default | Required |
-|----------|-------------|---------|----------|
-| `DB_HOST` | PostgreSQL hostname | `localhost` | Yes |
-| `DB_NAME` | Database name | `foss_cherub` | Yes |
-| `DB_USER` | Database user | `postgres` | Yes |
-| `DB_PASSWORD` | Database password | `${DB_PASSWORD}` | Yes |
-| `NVD_API_KEY` | NVD API key for CVE sync | - | No |
-| `APP_PORT` | Dashboard port | `3002` | No |
-| `LOG_LEVEL` | Logging level | `INFO` | No |
-
----
-
-## Project Structure
-
-<details>
-<summary>View directory structure</summary>
-
-```
-FOSS-CHERUB/
-├── api/                          # FastAPI backend endpoints
-├── backend/                      # Core backend services
-├── foss-cherub-ui/              # Next.js frontend application
-├── vulnerability-detection-tool/ # Detection modules and plugins
-├── data_processing/             # Data transformation scripts
-├── database/                    # Database initialization scripts
-├── foss_scanner.py              # Main vulnerability scanner
-├── cwe_classifier.py            # CWE classification engine
-├── nvd_sync.py                  # NVD synchronization service
-├── import_cve.py                # CVE data importer
-├── import_cvd.py                # CVD data importer
-├── dashboard.py                 # Dashboard entry point
-├── db_connector.py              # Database operations
-├── database_schema.sql          # Database schema definition
-├── docker-compose.yml           # Docker orchestration
-├── start-all.sh                 # Startup script
-└── setup_database.sh            # Database initialization
-```
-
-</details>
-
----
-
-## Development
-
-**Core Scripts:**
-
-| Script | Purpose |
-|--------|---------|
-| `foss_scanner.py` | Main vulnerability scanner with AST analysis |
-| `dashboard.py` | Web dashboard entry point |
-| `nvd_sync.py` | Sync CVE data from NVD |
-| `cwe_classifier.py` | CWE classification engine |
-| `import_cve.py` / `import_cvd.py` | CVE/CVD data importers |
-
-**Local Development:**
-```bash
-python3 -m venv venv
-source venv/bin/activate
+# Core dependencies
 pip install -r requirements.txt
-python dashboard.py
+pip install -e .
+
+# Optional LLM inference extras (install only what you need):
+pip install -e ".[ollama]"      # Ollama client
+pip install -e ".[openai]"      # OpenAI-compatible client
+pip install -e ".[local-llm]"   # transformers + torch (Qwen2.5-Coder)
+pip install -e ".[dev]"         # pytest, ruff, black, mypy
 ```
 
-**Testing:**
+### Frontend Setup
+
 ```bash
-pip install pytest
+cd foss-cherub-ui
+npm ci
+npm run build   # verify production build
+```
+
+### Quick Start (Web Dashboard)
+
+```bash
+bash start-all.sh
+# Frontend: http://localhost:3002
+# Backend:  http://127.0.0.1:8082 (Swagger docs at /docs)
+```
+
+---
+
+## CLI Usage
+
+```bash
+# Inspect active configuration
+python -m cli config
+
+# Index a repository into the local SQLite CRAG index
+python -m cli index /path/to/repo
+
+# Run static + model scan
+python -m cli scan /path/to/repo --model-path /path/to/model
+
+# Diff-driven code review (Workflow A)
+python -m cli review-diff /path/to/repo --diff-file changes.diff
+
+# Finding-driven investigation (Workflow B)
+python -m cli review-finding /path/to/repo --finding-json finding.json
+
+# Calibrate retrieval thresholds from evaluation logs
+python -m cli calibrate /path/to/repo
+```
+
+---
+
+## Configuration & Model Providers
+
+All configuration is via environment variables (see `crag/config.py`):
+
+| Variable | Description | Default |
+| :--- | :--- | :--- |
+| `FOSS_CHERUB_DB_PATH` | SQLite database file path | `foss_cherub.db` |
+| `FOSS_CHERUB_AUTHORIZED_ROOTS` | Comma-separated allowed repo roots (empty = allow current paths) | `""` |
+| `FOSS_CHERUB_API_TOKEN` | Bearer token required for state-changing API requests | unset |
+| `FOSS_CHERUB_MODEL_PATH` | Local fine-tuned Qwen model directory for `FOSSCHERUBScanner` | `data_processing/merged_model` |
+| `FOSS_CHERUB_CHAT_PROVIDER` | CRAG chat provider (`ollama`, `openai`, `qwen`) | `ollama` |
+| `FOSS_CHERUB_CHAT_MODEL` | Chat model name | `qwen2.5-coder:7b` |
+| `FOSS_CHERUB_EMBEDDING_PROVIDER` | Embedding provider (`ollama`, `openai`, `sentence-transformers`) | `ollama` |
+| `FOSS_CHERUB_EMBEDDING_MODEL` | Embedding model name | `nomic-embed-text` |
+| `FOSS_CHERUB_OLLAMA_BASE_URL` | Local Ollama endpoint | `http://localhost:11434` |
+| `FOSS_CHERUB_OPENAI_BASE_URL` | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
+| `FOSS_CHERUB_OPENAI_API_KEY` | API key for OpenAI-compatible provider | unset |
+| `FOSS_CHERUB_WEB_SEARCH` | External web search fallback (`false` recommended) | `false` |
+
+### Offline Operation
+
+- **Database & FTS5**: Fully offline via local SQLite.
+- **Static & AST Analysis**: Fully offline via `tree-sitter` and `semgrep` (with local rules).
+- **LLM & Embeddings**: Fully offline when using `ollama` (with locally pulled models) or local `qwen` / `sentence-transformers`. External web search is disabled by default (`FOSS_CHERUB_WEB_SEARCH=false`).
+
+---
+
+## CRAG Implementation Status
+
+| Component | Status | Notes |
+| :--- | :--- | :--- |
+| AST-aware indexing & FTS5 sync | Implemented | Requires `tree-sitter` grammars for AST extraction |
+| 4-path retrieval & RRF fusion | Implemented | Lexical, semantic (requires embeddings), structural, historical |
+| Retrieval evaluation & corrective loop | Implemented | Heuristic signals + bounded corrective rounds |
+| Context refinement & LLM review | Implemented | Token-budgeted refinement + secret redaction |
+| Threshold calibration | Implemented | Reads `retrieval_eval_logs` from SQLite |
+| End-to-end retrieval benchmarks | Partial | Fixture suite in `tests/fixtures/`; benchmark quality depends on installed embeddings/LLM |
+
+---
+
+## Development & Testing
+
+```bash
+# Run unit & migration tests
 pytest
+
+# Run retrieval benchmark baselines (requires dependencies & fixtures)
+python -m tests.benchmark.baselines
 ```
 
-For detailed development guidelines, see [ENHANCED_FEATURES.md](vulnerability-detection-tool/ENHANCED_FEATURES.md).
+### Repository Layout
 
----
-
-## Deployment
-
-**Docker Compose (Recommended):**
-```bash
-docker-compose up -d
+```text
+FOSS-CHERUB/
+├── backend/              # FastAPI server (port 8082)
+├── cli/                  # CLI entrypoint (`python -m cli` / `foss-cherub`)
+├── crag/                 # CRAG indexing, retrieval, evaluation, refinement, LLM, security
+├── db/                   # SQLite adapter & versioned migrations
+├── scanner/              # Semgrep + tree-sitter taint + Qwen scanner
+├── foss-cherub-ui/       # Next.js 16 + React 19 web dashboard (port 3002)
+├── data_processing/      # Research/training scripts (QLoRA fine-tuning, not part of runtime)
+├── archive/              # Retired PostgreSQL / NVD / CVE historical scripts
+├── tests/                # Unit tests and retrieval benchmark fixtures
+├── schema.sql            # Canonical SQLite schema reference
+├── pyproject.toml        # Package metadata & optional extras
+└── start-all.sh          # Local startup script (backend + frontend)
 ```
 
-**Production Checklist:**
-- Secure `.env` with strong credentials
-- Enable appropriate logging levels
-- Set resource limits in `docker-compose.yml`
-- Use HTTPS with reverse proxy (nginx/traefik)
-
-**Kubernetes:** Convert `docker-compose.yml` to K8s manifests for scale.
-
 ---
 
-## API Reference
+## Current Limitations
 
-The FastAPI backend exposes RESTful endpoints for vulnerability management and scanning operations.
-
-**Base URL:** `http://localhost:8082`
-
-**Key Endpoints:**
-- `GET /api/vulnerabilities` - List detected vulnerabilities with filtering
-- `GET /api/vulnerabilities/{id}` - Get vulnerability details
-- `POST /api/scan` - Initiate new codebase scan
-- `GET /api/scans/{id}` - Get scan status and results
-
-For complete API documentation, visit `http://localhost:8082/docs` (Swagger UI) after starting the backend.
-
----
-
-## Contributing
-
-Contributions are welcome. To contribute:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/improvement`)
-3. Commit your changes (`git commit -m 'Add improvement'`)
-4. Push to the branch (`git push origin feature/improvement`)
-5. Open a Pull Request
-
-Please ensure your code follows the existing style and includes appropriate tests.
-
----
-
-## License
-
-This project is open source. Please check the repository for license details.
-
----
-
-## Acknowledgments
-
-- **NVD** for comprehensive vulnerability data
-- **CWE** for weakness classification standards
-- **Qwen Team** for the base language model
-- **tree-sitter** community for multi-language parsing support
-
----
-
-## Support
-
-- **Issues:** [GitHub Issues](https://github.com/irl-jacob/FOSS-CHERUB/issues)
-- **Discussions:** [GitHub Discussions](https://github.com/irl-jacob/FOSS-CHERUB/discussions)
-
----
-
-<div align="center">
-
-**Star this repo if you find it helpful**
-
-Built by [irl-jacob](https://github.com/irl-jacob)
-
-</div>
+- **Scanner model requirement**: `backend/api.py` starts cleanly without a local LLM, but `POST /api/scans` / `POST /api/scans/upload` require a local model directory at `FOSS_CHERUB_MODEL_PATH` (`data_processing/merged_model` by default) to run `FOSSCHERUBScanner`.
+- **In-memory scan job tracking**: `backend/api.py` currently tracks active scan job status in an in-memory `scans_db` dictionary; scan job status does not survive a backend restart.
+- **Optional dependencies**: Full AST extraction and static scanning require `tree-sitter` grammars and `semgrep` installed in the active environment.
+- **External provider guard**: `FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER` is exposed in configuration, but runtime enforcement in `crag/llm/providers.py` is not yet wired.

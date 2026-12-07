@@ -17,89 +17,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from crag.db import CRAGDatabase
 from crag.pipeline import CRAGPipeline, _build_default_retrievers
+from tests.benchmark.baselines import (
+    FIXTURE_DIR,
+    FIXTURES,
+    load_ground_truth,
+    run_config_a,
+    run_config_b,
+)
 from tests.benchmark.harness import RetrievalBenchmark, aggregate_metrics
-
-
-FIXTURE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "fixtures")
-
-FIXTURES = [
-    "repo_sqli",
-    "repo_multilang",
-    "repo_multifile",
-    "repo_bug",
-    "repo_safe",
-    "repo_misleading",
-    "repo_noevidence",
-    "repo_semantic",
-    "repo_structural",
-]
-
-
-def load_ground_truth(fixture_name: str) -> Dict:
-    """Load ground truth for a fixture."""
-    gt_path = os.path.join(FIXTURE_DIR, fixture_name, "ground_truth.json")
-    with open(gt_path, "r") as f:
-        return json.load(f)
-
-
-def run_config_a(gt: Dict) -> List[Dict]:
-    """Config A: Scanner + LLM, no retrieval context."""
-    results = []
-    for query in gt.get("queries", []):
-        results.append({
-            "query_id": query["id"],
-            "query_type": query.get("type", "finding"),
-            "retrieved_units": [],
-            "ground_truth_units": query.get("ground_truth_units", []),
-            "ground_truth_paths": query.get("ground_truth_paths", []),
-            "config": "A",
-        })
-    for query in gt.get("diff_queries", []):
-        results.append({
-            "query_id": query["id"],
-            "query_type": query.get("type_override", "diff"),
-            "retrieved_units": [],
-            "ground_truth_units": query.get("ground_truth_units", []),
-            "ground_truth_paths": query.get("ground_truth_paths", []),
-            "config": "A",
-        })
-    return results
-
-
-def run_config_b(benchmark: RetrievalBenchmark, gt: Dict) -> List[Dict]:
-    """Config B: Standard hybrid RAG (lexical + semantic, no evaluator/correction)."""
-    results = []
-
-    for query in gt.get("queries", []):
-        query_text = " ".join([
-            query.get("cwe_id", ""),
-            query.get("message", ""),
-            query.get("code_snippet", ""),
-            query.get("taint_flow", ""),
-        ])
-        retrieved = benchmark.run_hybrid_rag(query_text, top_k=10)
-        results.append({
-            "query_id": query["id"],
-            "query_type": query.get("type", "finding"),
-            "retrieved_units": retrieved,
-            "ground_truth_units": query.get("ground_truth_units", []),
-            "ground_truth_paths": query.get("ground_truth_paths", []),
-            "config": "B",
-        })
-
-    for query in gt.get("diff_queries", []):
-        query_text = query.get("diff_text", "")
-        retrieved = benchmark.run_hybrid_rag(query_text, top_k=10)
-        results.append({
-            "query_id": query["id"],
-            "query_type": query.get("type_override", "diff"),
-            "retrieved_units": retrieved,
-            "ground_truth_units": query.get("ground_truth_units", []),
-            "ground_truth_paths": query.get("ground_truth_paths", []),
-            "config": "B",
-        })
-
-    return results
 
 
 def run_config_c(benchmark: RetrievalBenchmark, gt: Dict) -> List[Dict]:

@@ -17,7 +17,11 @@ from crag.db import CRAGDatabase
 from tests.benchmark.harness import RetrievalBenchmark, aggregate_metrics
 
 
-FIXTURE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "fixtures")
+FIXTURE_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "tests",
+    "fixtures",
+)
 
 FIXTURES = [
     "repo_sqli",
