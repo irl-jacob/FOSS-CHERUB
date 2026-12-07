@@ -6,7 +6,7 @@ GUI dependencies.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 
@@ -67,7 +67,7 @@ class ReviewResult:
 
     @classmethod
     def now(cls) -> "ReviewResult":
-        return cls(created_at=datetime.utcnow().isoformat())
+        return cls(created_at=datetime.now(timezone.utc).isoformat())
 
 
 @dataclass

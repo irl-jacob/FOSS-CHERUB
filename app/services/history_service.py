@@ -5,6 +5,7 @@ screen. Reviews are distinct from scans (one-off static analysis) and
 retrieval evaluation logs (telemetry).
 """
 
+import json
 from typing import Any, Dict, List, Optional
 
 from crag.db import CRAGDatabase
@@ -39,6 +40,13 @@ class HistoryService:
     def _row_to_review_result(row: Dict[str, Any]) -> ReviewResult:
         from .result import LLMReviewResult
 
+        evidence_citations = row.get("evidence_citations") or []
+        if isinstance(evidence_citations, str):
+            try:
+                evidence_citations = json.loads(evidence_citations)
+            except json.JSONDecodeError:
+                evidence_citations = []
+
         return ReviewResult(
             review_id=row.get("id", ""),
             repository_id=row.get("repository_id", ""),
@@ -53,12 +61,12 @@ class HistoryService:
                 verdict=row.get("verdict", "uncertain"),
                 confidence=row.get("confidence", 0.0) or 0.0,
                 reasoning=row.get("llm_reasoning", ""),
-                evidence_citations=row.get("evidence_citations") or [],
+                evidence_citations=evidence_citations,
                 conclusion=row.get("llm_conclusion", ""),
                 is_supported_by_evidence=row.get("verification_status")
                 == "verified",
             ),
-            evidence_citations=row.get("evidence_citations") or [],
+            evidence_citations=evidence_citations,
             evaluation={},
             created_at=row.get("created_at", ""),
         )
