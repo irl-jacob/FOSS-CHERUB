@@ -101,6 +101,7 @@ class TestTUIApp(unittest.IsolatedAsyncioTestCase):
         app = FossCherubApp()
         with patch.object(app.workspace, "run", side_effect=delayed):
             async with app.run_test(size=(120, 36)) as pilot:
+                await app.workers.wait_for_complete()
                 await pilot.pause()
                 app.start_task()
                 app.show_page("history")
@@ -231,6 +232,7 @@ class TestTUIApp(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.range_review.review_range", return_value=expected) as run_range, \
              patch.object(app, "notify") as notify:
             async with app.run_test(size=(120, 36)) as pilot:
+                await app.workers.wait_for_complete()
                 await pilot.pause()
                 composer = app.query_one("#command-input", Input)
                 composer.value = "/range onlyone"
