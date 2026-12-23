@@ -1,57 +1,92 @@
 # FOSS-CHERUB
 
-A local Python security and optional LLM diff reviewer for developers and GitHub Actions.
+**Local Python security and optional LLM diff reviewer for CLI, TUI, and GitHub Actions.**
+
+[![CI](https://github.com/irl-jacob/FOSS-CHERUB/actions/workflows/beta.yml/badge.svg)](https://github.com/irl-jacob/FOSS-CHERUB/actions/workflows/beta.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Tag: v1.0.0](https://img.shields.io/badge/release-v1.0.0-0f172a)](https://github.com/irl-jacob/FOSS-CHERUB/tree/v1.0.0)
+
+- **Deterministic Python AST rules:** Detects CWE-89 (SQL injection), CWE-95 (`eval`/`exec`), and CWE-78 (`os.system`), anchored strictly to added or modified lines.
+- **CLI and Textual TUI parity:** Output `terminal`, `json`, `markdown`, or `sarif` in CI, or launch `foss-cherub` interactively and run `/range`.
+- **Inference off by default:** Local or OpenAI-compatible LLM review requires explicit opt-in (`--llm`) and always stays labeled `unverified`.
+- **Snapshot-scoped evidence:** Retrieval, history, and exports stay pinned to one repository and captured Git snapshot—no hosted app or PR thread database required.
+
+<p align="center">
+  <img alt="FOSS-CHERUB Textual workspace showing a commit-range review" src="docs/assets/tui-preview.svg" width="100%" />
+</p>
 
 ## Quickstart
 
-Requires Git and Python 3.10 or newer. From this repository:
+Requires **Git** and **Python 3.10+**.
+
+1. **Install** from this repository (`pipx install .` also works):
 
 ```sh
 uv tool install .
-foss-cherub review range --base HEAD~1 --head HEAD --output terminal --no-llm
+```
+
+2. **Review a commit range** inside any Git repository:
+
+```sh
+foss-cherub review range --base HEAD~1 --head HEAD --output terminal
+```
+
+3. **Or open the interactive TUI** and run `/range origin/main HEAD --no-llm`:
+
+```sh
+foss-cherub
+```
+
+## Outputs, Exit Codes & GitHub Actions
+
+Range reviews read committed Git blobs using `merge-base(base, head)` so working-tree edits never pollute PR checks.
+
+| Option / Exit | Behavior |
+| --- | --- |
+| `--output terminal \| json \| markdown` | Rich report, full machine-readable payload, or PR summary comment |
+| `--fail-on high \| medium \| low` | Exit `2` when any finding meets the severity threshold |
+| Exit `0` | Completed review (even when findings exist, unless `--fail-on` triggers) |
+| Exit `1` | Invalid revision, Git failure, or runtime error |
+
+Copy the reusable workflow into `.github/workflows/foss-cherub.yml`:
+
+```sh
 mkdir -p .github/workflows && cp examples/workflows/foss-cherub.yml .github/workflows/foss-cherub.yml
 ```
 
-Run the second command from the Git repository you want to review. The third command copies the example into the current repository. For another repository, copy the [workflow example](examples/workflows/foss-cherub.yml) there instead. It installs the reviewer from the planned `v1.0.0` tag and requires that tag to exist before it can run. Alternatively install with `pipx install .`.
+> [!NOTE]
+> The [workflow example](examples/workflows/foss-cherub.yml) installs `v1.0.0`, runs offline (`--no-llm`), uploads `review.md` as an artifact, and upserts a single PR comment on same-repository non-Dependabot PRs (keeping fork PRs read-only).
 
-## Review changes
+## Optional LLM Inference
 
-```sh
-foss-cherub review range --base origin/main --head HEAD --output json --no-llm
-foss-cherub review range --base origin/main --head HEAD --output markdown
-foss-cherub review range --base origin/main --head HEAD --fail-on high --no-llm
-```
+CLI and TUI workflows keep inference **disabled by default**, even when credentials exist in the environment. Pass `--llm` on the CLI (`/range BASE HEAD --llm` or the Experimental AI switch in the TUI) to opt in.
 
-Review reads committed Git blobs, using the merge base to match the PR diff. JSON includes both resolved SHAs, the comparison SHA, changed files, coverage, findings, and notes outside changed lines. Markdown is suited to a PR summary. The command exits 0 after a completed review, including one with findings. Invalid revisions, Git errors, and runtime failures exit nonzero. An explicit `--fail-on high|medium|low` exits 2 when a finding meets the threshold.
+> [!IMPORTANT]
+> Model conclusions and apparent citations are **unverified suggestions**. Models cannot independently verify findings or clear deterministic scanner alerts; provider timeouts or invalid JSON degrade gracefully into coverage diagnostics while retaining scanner findings.
 
-Start `foss-cherub` in an interactive terminal to use the Textual workspace. Enter `/range origin/main HEAD --no-llm` for the same review engine. The existing scan, index, diff review, history, and correction workflows are also available.
+<details>
+<summary>OpenAI-compatible provider configuration (optional)</summary>
 
-## Optional inference
-
-CLI and TUI reviews disable inference by default, even when credentials are configured. Use `--llm` (or the TUI Experimental AI switch) to opt in; `/range BASE HEAD --llm` enables range inference in the TUI. `--no-llm` remains supported. For range inference, also set the following environment variables for an OpenAI-compatible service you control or trust:
+Set these environment variables for a local (e.g., Ollama / vLLM) or trusted OpenAI-compatible endpoint, then pass `--llm`:
 
 | Variable | Purpose |
 | --- | --- |
-| `FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER` | Must be `true` (or enabled in TUI Settings) before OpenAI-compatible inference is allowed |
-| `FOSS_CHERUB_CHAT_BASE_URL` | Endpoint, e.g. `http://localhost:11434/v1` |
-| `FOSS_CHERUB_CHAT_MODEL` | Model identifier |
-| `FOSS_CHERUB_OPENAI_API_KEY` | Credential (use a placeholder for a local endpoint that requires no authentication) |
+| `FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER` | Must be `true` (or enabled in TUI Settings) to allow OpenAI-compatible endpoints |
+| `FOSS_CHERUB_CHAT_BASE_URL` | Endpoint URL, e.g. `http://localhost:11434/v1` (or `OPENAI_BASE_URL`) |
+| `FOSS_CHERUB_CHAT_MODEL` | Model identifier (or `OPENAI_MODEL`) |
+| `FOSS_CHERUB_OPENAI_API_KEY` | API key / placeholder token for local endpoints (or `OPENAI_API_KEY`) |
 
-The equivalent `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` are also recognized. Inference sends changed lines and relevant indexed code units to the chosen endpoint. Provider failure, timeout, or invalid observations are reported in coverage and the native findings are still returned. Model observations are suggestions for human review.
+</details>
 
-The example workflow uses `--no-llm`. For trusted branches, configure the endpoint/model as repository variables and the key as a GitHub Actions secret, then replace `--no-llm` with `--llm`. The workflow publishes one updatable summary for trusted same-repository PRs. Fork PRs and Dependabot PRs retain the report as a workflow artifact because their tokens can be read-only. Avoid granting a workflow running untrusted PR code access to write tokens or secrets.
+## Scope & Guarantees
 
-## Scope and status
+- **Deliberately narrow static scope:** Analyzes Python files for CWE-89, CWE-95, and CWE-78; unsupported or unparseable files are listed explicitly in `coverage.skipped`. Passing checks do not prove absence of vulnerabilities.
+- **No fabricated CVEs:** CWEs categorize weaknesses only; FOSS-CHERUB does not infer or assign CVE IDs.
+- **Adjudication disclaimer:** Small local models (`qwen2.5-coder:0.5b` and `1.5b`) passed protocol/gating tests in [live validation](docs/LIVE_VALIDATION.md) but failed vulnerability-judgment and strict JSON formatting checks.
 
-The v1.0.0 release candidate is a local/CI-only Python reviewer. It uses native AST rules for three weakness families (CWE-89, CWE-95, CWE-78), plus optional model observations about correctness and test gaps. Every item in the range findings list is anchored to an actual added or modified line. Broader native findings appear in notes. Unsupported or unparseable files are listed in coverage. No hosted GitHub App or stateful PR thread tracking is required.
-
-Evidence retrieval is scoped to one repository and one captured indexed snapshot. Reviews keep that snapshot identity through saved history and JSON/SARIF export. The TUI displays saved review evidence rather than substituting the current working-tree file. Older reviews whose evidence scope is missing or mixed show an explicit incomplete-evidence diagnostic instead of that context.
-
-All AI conclusions are **unverified suggestions**, including model confidence and apparent citations. A model cannot independently verify itself or clear a scanner finding. Unknown citations are discarded; retrieval errors appear in the review evaluation. The tested tiny models failed review-quality checks; this beta makes no claim of reliable AI vulnerability adjudication.
-
-Scanner rules are deliberately narrow and cannot establish the absence of vulnerabilities. CWE classifications describe weakness categories. FOSS-CHERUB does not assign CVE IDs.
-
-## Development
+<details>
+<summary>Development, tests, and scanner benchmark</summary>
 
 ```sh
 python -m pip install -e '.[dev]'
@@ -61,6 +96,8 @@ python -m unittest discover -s tests/integration
 python -m unittest tests.test_migrations tests.test_foundation
 ```
 
-The final local beta scope and verification results are recorded in the [completion plan](docs/FINAL_BETA_PLAN.md).
+</details>
 
-See [LICENSE](LICENSE), [contribution guidelines](CONTRIBUTING.md), the [performance plan](docs/SCANNER_PERFORMANCE.md), and [private security reporting](SECURITY.md). Release tagging and publication remain pending.
+## Documentation
+
+[Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Final Beta Scope](docs/FINAL_BETA_PLAN.md) · [Scanner Performance](docs/SCANNER_PERFORMANCE.md) · [Live Validation](docs/LIVE_VALIDATION.md) · [License (MIT)](LICENSE)
