@@ -1,0 +1,48 @@
+{
+  "repo_sqli": [
+    {
+      "path": "app.py",
+      "line": 26,
+      "cwe": "CWE-89"
+    },
+    {
+      "path": "app.py",
+      "line": 43,
+      "cwe": "CWE-89"
+    }
+  ],
+  "repo_safe": [],
+  "repo_multifile": [
+    {
+      "path": "database.py",
+      "line": 11,
+      "cwe": "CWE-89"
+    }
+  ],
+  "repo_misleading": [
+    {
+      "path": "database.py",
+      "line": 11,
+      "cwe": "CWE-89"
+    }
+  ],
+  "repo_multilang": [
+    {
+      "path": "api.py",
+      "line": 15,
+      "cwe": "CWE-89"
+    }
+  ],
+  "repo_native_calls": [
+    {
+      "path": "calls.py",
+      "line": 5,
+      "cwe": "CWE-95"
+    },
+    {
+      "path": "calls.py",
+      "line": 9,
+      "cwe": "CWE-78"
+    }
+  ]
+}

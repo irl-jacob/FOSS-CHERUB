@@ -2,6 +2,7 @@
 
 import unittest
 from unittest.mock import MagicMock, patch
+from app.services.result import ScanResult
 
 # ScanService imports FOSSCHERUBScanner which needs tree_sitter.
 # Skip if tree_sitter is not available.

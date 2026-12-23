@@ -14,9 +14,6 @@ python-multipart==0.0.6
 # Database
 GitPython==3.1.40
 
-# Static analysis (semgrep invoked via subprocess; system binary acceptable)
-semgrep==1.50.0
-
 # AST parsing (tree-sitter core + language grammars must match)
 tree-sitter==0.22.0
 tree-sitter-python==0.22.0

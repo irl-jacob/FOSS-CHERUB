@@ -33,11 +33,14 @@ class LexicalRetriever(Retriever):
         Query is constructed from finding/diff identifiers and terms.
         Returns an independent candidate set.
         """
+        snapshot_id = self.db.resolve_snapshot_id(repository_id, kwargs.get("snapshot_id"))
+        if not snapshot_id:
+            return []
         fts_query = self._build_fts_query(query_text)
         if not fts_query:
             return []
 
-        rows = self.db.fts_search(fts_query, limit=top_k)
+        rows = self.db.fts_search(fts_query, repository_id, snapshot_id, limit=top_k)
 
         candidates: List[RetrievalCandidate] = []
         for row in rows:

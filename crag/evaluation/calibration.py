@@ -16,23 +16,7 @@ from crag.evaluation.states import DEFAULT_THRESHOLDS, RetrievalEvaluator
 
 def load_eval_logs(db: CRAGDatabase, repository_id: Optional[str] = None) -> List[Dict]:
     """Load retrieval evaluation logs from the database."""
-    if repository_id:
-        rows = db._execute(
-            """
-            SELECT * FROM retrieval_eval_logs
-            WHERE repository_id = ?
-            ORDER BY created_at DESC
-            """,
-            (repository_id,),
-        )
-    else:
-        rows = db._execute(
-            """
-            SELECT * FROM retrieval_eval_logs
-            ORDER BY created_at DESC
-            """
-        )
-    return db._fetchall(rows)
+    return db.list_retrieval_eval_logs(repository_id=repository_id)
 
 
 def calibrate_thresholds(

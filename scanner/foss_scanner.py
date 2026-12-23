@@ -2,7 +2,6 @@
 
 import os
 import json
-import subprocess
 import shutil
 import re
 import ast
@@ -14,9 +13,9 @@ from dataclasses import dataclass, field
 import pandas as pd
 from datetime import datetime
 import logging
+from scanner.native_python import scan_python
 
-import torch
-from transformers import AutoTokenizer, AutoModelForCausalLM
+torch = None  # Loaded only when local inference is requested.
 
 
 
@@ -93,15 +92,8 @@ class MultiLanguageTaintTracker:
     
     def get_language_key(self, file_path: str) -> Optional[str]:
         """Map file extension to parser key."""
-        ext = Path(file_path).suffix.lower()
-        mapping = {
-            '.py': 'python',
-            '.js': 'javascript', '.jsx': 'javascript', '.ts': 'javascript', '.tsx': 'javascript',
-            '.java': 'java',
-            '.c': 'c', '.h': 'c',
-            '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp', '.hxx': 'cpp',
-        }
-        return mapping.get(ext)
+        from scanner.languages import language_for_path
+        return language_for_path(file_path)
     
     def analyze_file(self, file_path: str, line_number: int) -> Dict[str, Any]:
         """
@@ -428,9 +420,7 @@ class MultiLanguageTaintTracker:
 # ----------------------------------------------------------------------
 class FOSSCHERUBScanner:
     """
-    Enhanced scanner with multi-language taint tracking:
-    - Semgrep taint mode (all languages)
-    - AST-based taint tracking (Python/JS/Java/C/C++)
+    Native Python AST scanner with optional local model analysis:
     - Qwen CWE classification
     - PostgreSQL CVE/CWE enrichment
     """
@@ -448,8 +438,10 @@ class FOSSCHERUBScanner:
 
         self.db_conn = None
         self._init_mappings()
-        self.taint_tracker = MultiLanguageTaintTracker()
-        self._create_semgrep_taint_rules()
+        self.taint_tracker = MultiLanguageTaintTracker() if model_path and os.path.isdir(model_path) else None
+        self.last_scan_engine = "native-python"
+        self.last_scan_warning = None
+        self.scan_coverage: Dict[str, Any] = {}
 
     def _ensure_model_loaded(self) -> bool:
         """Lazily load the Qwen model on first use. Returns False if unavailable."""
@@ -465,6 +457,9 @@ class FOSSCHERUBScanner:
             return False
 
         try:
+            global torch
+            import torch
+            from transformers import AutoTokenizer, AutoModelForCausalLM
             logger.info(f"Loading Qwen model from: {self.model_path}")
             self.qwen_tokenizer = AutoTokenizer.from_pretrained(
                 self.model_path,
@@ -487,156 +482,6 @@ class FOSSCHERUBScanner:
             self._model_loaded = True
 
         return self.qwen_model is not None
-
-    def _create_semgrep_taint_rules(self):
-        """Create custom taint-mode rules for Semgrep."""
-        rules_content = """
-rules:
-  # Python taint rules
-  - id: python-taint-sql-injection
-    mode: taint
-    pattern-sources:
-      - pattern: request.args.get(...)
-      - pattern: request.form.get(...)
-      - pattern: request.GET[...]
-      - pattern: request.POST[...]
-      - pattern: input(...)
-    pattern-sinks:
-      - pattern: cursor.execute($QUERY)
-      - pattern: conn.execute($QUERY)
-      - pattern: $DB.execute($QUERY)
-    message: SQL injection - user input flows to SQL execution
-    languages: [python]
-    severity: ERROR
-    metadata:
-      cwe: CWE-89
-      
-  - id: python-taint-command-injection
-    mode: taint
-    pattern-sources:
-      - pattern: request.args.get(...)
-      - pattern: os.environ.get(...)
-      - pattern: sys.argv[...]
-    pattern-sinks:
-      - pattern: os.system($CMD)
-      - pattern: subprocess.run($CMD, ...)
-      - pattern: subprocess.call($CMD, ...)
-    message: Command injection - tainted input to system command
-    languages: [python]
-    severity: ERROR
-    metadata:
-      cwe: CWE-78
-
-  - id: python-taint-code-injection
-    mode: taint
-    pattern-sources:
-      - pattern: request.args.get(...)
-      - pattern: request.json.get(...)
-    pattern-sinks:
-      - pattern: eval($CODE)
-      - pattern: exec($CODE)
-      - pattern: compile($CODE, ...)
-    message: Code injection via eval/exec
-    languages: [python]
-    severity: ERROR
-    metadata:
-      cwe: CWE-95
-
-  # JavaScript taint rules
-  - id: js-taint-xss
-    mode: taint
-    pattern-sources:
-      - pattern: req.query.$X
-      - pattern: req.body.$X
-      - pattern: location.search
-    pattern-sinks:
-      - pattern: $EL.innerHTML = $DATA
-      - pattern: document.write($DATA)
-      - pattern: dangerouslySetInnerHTML={...}
-    message: XSS - user input flows to DOM manipulation
-    languages: [javascript, typescript]
-    severity: ERROR
-    metadata:
-      cwe: CWE-79
-
-  - id: js-taint-code-injection
-    mode: taint
-    pattern-sources:
-      - pattern: req.query.$X
-      - pattern: req.params.$X
-    pattern-sinks:
-      - pattern: eval($CODE)
-      - pattern: Function($CODE)
-    message: Code injection via eval/Function
-    languages: [javascript, typescript]
-    severity: ERROR
-    metadata:
-      cwe: CWE-95
-
-  # Java taint rules
-  - id: java-taint-sql-injection
-    mode: taint
-    pattern-sources:
-      - pattern: request.getParameter(...)
-      - pattern: request.getHeader(...)
-    pattern-sinks:
-      - pattern: $STMT.executeQuery($QUERY)
-      - pattern: $STMT.executeUpdate($QUERY)
-    message: SQL injection in Java
-    languages: [java]
-    severity: ERROR
-    metadata:
-      cwe: CWE-89
-
-  - id: java-taint-command-injection
-    mode: taint
-    pattern-sources:
-      - pattern: request.getParameter(...)
-      - pattern: System.getenv(...)
-    pattern-sinks:
-      - pattern: Runtime.getRuntime().exec($CMD)
-      - pattern: new ProcessBuilder($CMD)
-    message: Command injection in Java
-    languages: [java]
-    severity: ERROR
-    metadata:
-      cwe: CWE-78
-
-  # C/C++ taint rules
-  - id: c-taint-buffer-overflow
-    mode: taint
-    pattern-sources:
-      - pattern: getenv(...)
-      - pattern: fgets(...)
-    pattern-sinks:
-      - pattern: strcpy($DST, $SRC)
-      - pattern: sprintf($DST, $FMT, ...)
-      - pattern: strcat($DST, $SRC)
-    message: Buffer overflow - unsafe string operation with tainted input
-    languages: [c, cpp]
-    severity: ERROR
-    metadata:
-      cwe: CWE-120
-
-  - id: c-taint-command-injection
-    mode: taint
-    pattern-sources:
-      - pattern: getenv(...)
-    pattern-sinks:
-      - pattern: system($CMD)
-      - pattern: popen($CMD, ...)
-    message: Command injection in C/C++
-    languages: [c, cpp]
-    severity: ERROR
-    metadata:
-      cwe: CWE-78
-"""
-        self.semgrep_taint_rules_file = Path("semgrep_taint_rules.yml")
-        with open(self.semgrep_taint_rules_file, 'w') as f:
-            f.write(rules_content)
-        logger.info(f"Created Semgrep taint rules: {self.semgrep_taint_rules_file}")
-
-
 
     def _init_mappings(self):
         """Initialize language and CWE mappings."""
@@ -731,213 +576,25 @@ rules:
             return f"[Error reading file: {e}]"
 
     # ------------------------------------------------------------------
-    # Semgrep with Taint Mode
+    # Native Python scanner
     # ------------------------------------------------------------------
-    def run_semgrep_scan(self, target_path: str) -> List[Dict[str, Any]]:
-        """Run fast Semgrep scan with timeout."""
-        logger.info(f"Running fast Semgrep scan on: {target_path}")
-        results = []
-        
-        # Create minimal rules for speed
-        rules_content = """
-rules:
-  - id: hardcoded-secrets
-    patterns:
-      - pattern-either:
-          - pattern: password = "..."
-          - pattern: api_key = "..."
-          - pattern: secret = "..."
-          - pattern: token = "..."
-    message: Hardcoded secret detected
-    languages: [python, javascript, java]
-    severity: INFO
-    metadata:
-      cwe: CWE-798
-    
-  - id: code-injection
-    patterns:
-      - pattern-either:
-          - pattern: eval($X)
-          - pattern: exec($X)
-          - pattern: compile($X, ...)
-    message: Code injection via eval/exec
-    languages: [python]
-    severity: INFO
-    metadata:
-      cwe: CWE-95
-    
-  - id: weak-crypto
-    patterns:
-      - pattern-either:
-          - pattern: hashlib.md5(...)
-          - pattern: hashlib.sha1(...)
-          - pattern: crypto.createHash('md5')
-          - pattern: crypto.createHash('sha1')
-    message: Weak cryptographic hash
-    languages: [python, javascript]
-    severity: INFO
-    metadata:
-      cwe: CWE-327
-      
-  - id: sql-injection-patterns
-    patterns:
-      - pattern-either:
-          - pattern: cursor.execute($QUERY + $VAR)
-          - pattern: cursor.execute(f"...{$VAR}...")
-          - pattern: conn.execute($QUERY + $VAR)
-          - pattern: cur.execute($QUERY % $VAR)
-          - pattern: await cur.execute($QUERY % $VAR)
-          - pattern: "VALUES ('%(name)s')" % {...}
-          - pattern: $QUERY % {...}
-    message: Potential SQL injection
-    languages: [python]
-    severity: INFO
-    metadata:
-      cwe: CWE-89
-      
-  - id: command-injection-patterns
-    patterns:
-      - pattern-either:
-          - pattern: os.system($CMD + $VAR)
-          - pattern: subprocess.run($CMD + $VAR, ...)
-          - pattern: subprocess.call($CMD + $VAR, ...)
-    message: Command injection vulnerability
-    languages: [python]
-    severity: INFO
-    metadata:
-      cwe: CWE-78
-"""
-        
-        rules_file = Path("temp_semgrep_rules.yml")
-        with open(rules_file, 'w') as f:
-            f.write(rules_content)
-        
-        try:
-            cmd = ["semgrep", "--config", str(rules_file), "--json", "--quiet", "--timeout", "30", target_path]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            
-            if proc.returncode in (0, 1) and proc.stdout:
-                data = json.loads(proc.stdout)
-                results.extend(data.get("results", []))
-                logger.info(f"Semgrep found {len(results)} findings")
-        except Exception as e:
-            logger.warning(f"Semgrep failed: {e}")
-        finally:
-            if rules_file.exists():
-                rules_file.unlink()
-        
-        # Fallback to pattern matching if no Semgrep results
-        if not results:
-            logger.info("Using pattern matching fallback")
-            results = self._basic_pattern_scan(target_path)
+    def run_native_scan(self, target_path: str) -> List[Dict[str, Any]]:
+        """Run the built-in Python AST rules and collect coverage details."""
+        findings, self.scan_coverage, warnings = scan_python(target_path)
+        self.last_scan_engine = "native-python"
+        self.last_scan_warning = " ".join(warnings) if warnings else None
+        for warning in warnings:
+            logger.warning(warning)
+        logger.info("Native Python scanner found %d findings", len(findings))
+        return findings
 
-        # Deduplicate
-        unique = []
-        seen = set()
-        for r in results:
-            key = (r.get("path"), r.get("start", {}).get("line"))
-            if key not in seen:
-                seen.add(key)
-                unique.append(r)
-
-        logger.info(f"Total findings: {len(unique)}")
-        return unique
-
-    def _basic_pattern_scan(self, target_path: str) -> List[Dict[str, Any]]:
-        """Basic pattern matching fallback when Semgrep fails."""
-        results = []
-        
-        # Define vulnerability patterns
-        patterns = {
-            'hardcoded_secrets': {
-                'patterns': [r'password\s*=\s*["\'].+["\']', r'api_key\s*=\s*["\'].+["\']', r'secret\s*=\s*["\'].+["\']'],
-                'message': 'Hardcoded secret detected',
-                'cwe': 'CWE-798',
-                'severity': 'ERROR'
-            },
-            'sql_injection': {
-                'patterns': [r'execute\s*\(.+\+', r'cursor\.execute\s*\(.+f["\']', r'query\s*=\s*f["\'].*SELECT'],
-                'message': 'Potential SQL injection',
-                'cwe': 'CWE-89',
-                'severity': 'ERROR'
-            },
-            'command_injection': {
-                'patterns': [r'os\.system\s*\(.+\+', r'subprocess\.(run|call)\s*\(.+shell\s*=\s*True'],
-                'message': 'Command injection vulnerability',
-                'cwe': 'CWE-78',
-                'severity': 'ERROR'
-            },
-            'code_injection': {
-                'patterns': [r'\beval\s*\(', r'\bexec\s*\([^.]'],
-                'message': 'Code injection via eval/exec',
-                'cwe': 'CWE-95',
-                'severity': 'ERROR'
-            },
-            'weak_crypto': {
-                'patterns': [r'hashlib\.(md5|sha1)\s*\(', r'crypto\.createHash\s*\(["\'](?:md5|sha1)["\']\)', r'md5\s*\(.*password'],
-                'message': 'Weak cryptographic hash function',
-                'cwe': 'CWE-327',
-                'severity': 'WARNING'
-            },
-            'sql_string_format': {
-                'patterns': [r'%\s*\{[^}]*\}', r'VALUES\s*\([^)]*%', r'INSERT.*%.*\{', r'SELECT.*%.*\{'],
-                'message': 'SQL injection via string formatting',
-                'cwe': 'CWE-89',
-                'severity': 'ERROR'
-            }
-        }
-        
-        # Scan files
-        if os.path.isfile(target_path):
-            files_to_scan = [target_path]
-        else:
-            files_to_scan = []
-            for root, dirs, files in os.walk(target_path):
-                for file in files:
-                    if file.endswith(('.py', '.js', '.java', '.php', '.c', '.cpp')):
-                        files_to_scan.append(os.path.join(root, file))
-        
-        for file_path in files_to_scan:
-            try:
-                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    content = f.read()
-                    lines = content.split('\n')
-                
-                for vuln_type, config in patterns.items():
-                    for pattern in config['patterns']:
-                        for line_num, line in enumerate(lines, 1):
-                            if re.search(pattern, line, re.IGNORECASE):
-                                results.append({
-                                    'path': file_path,
-                                    'start': {'line': line_num},
-                                    'extra': {
-                                        'message': config['message'],
-                                        'metadata': {'cwe': config['cwe']}
-                                    }
-                                })
-            except Exception as e:
-                logger.warning(f"Error scanning {file_path}: {e}")
-        
-        logger.info(f"Basic pattern scan found {len(results)} potential issues")
-        return results
+    def extract_cwe(self, finding: Dict[str, Any]) -> Optional[str]:
+        """Read the CWE assigned by a built-in native rule."""
+        return finding.get("extra", {}).get("metadata", {}).get("cwe")
 
     # ------------------------------------------------------------------
     # CWE / CVE enrichment (keep your existing methods)
     # ------------------------------------------------------------------
-    def extract_cwe_from_semgrep(self, finding: Dict[str, Any]) -> Optional[str]:
-        """Extract CWE from Semgrep metadata."""
-        metadata = finding.get("extra", {}).get("metadata", {})
-        cwes = metadata.get("cwe", [])
-        if isinstance(cwes, list) and cwes:
-            return cwes[0]
-        if isinstance(cwes, str) and cwes:
-            return cwes
-        msg = finding.get("extra", {}).get("message", "") or ""
-        m = re.search(r"CWE-\d+", msg, re.IGNORECASE)
-        if m:
-            return m.group(0).upper()
-        return None
-
     def classify_cwe_with_qwen(self, message: str, code_snippet: str) -> str:
         """Use Qwen to classify CWE."""
         try:
@@ -1065,74 +722,6 @@ Vulnerability Name:"""
             return base_name
         return f"Security Vulnerability ({cwe_clean})"
 
-    def _get_mock_cve(self, cwe_id: str) -> str:
-        """Get realistic CVE ID when database is unavailable."""
-        # Clean CWE ID first
-        cwe_clean = cwe_id.split(":")[0].strip() if ":" in cwe_id else cwe_id.strip()
-        
-        # Try to fetch from NVD API first (with rate limiting)
-        try:
-            import requests
-            import time
-            
-            # Simple rate limiting
-            if not hasattr(self, '_last_api_call'):
-                self._last_api_call = 0
-            
-            current_time = time.time()
-            if current_time - self._last_api_call < 2:  # Wait 2 seconds between calls
-                time.sleep(2 - (current_time - self._last_api_call))
-            
-            self._last_api_call = time.time()
-            
-            params = {"resultsPerPage": 1, "keywordSearch": cwe_clean}
-            response = requests.get("https://services.nvd.nist.gov/rest/json/cves/2.0", 
-                                  params=params, timeout=3)
-            if response.status_code == 200:
-                data = response.json()
-                cves = data.get("vulnerabilities", [])
-                if cves:
-                    cve_id = cves[0]["cve"]["id"]
-                    logger.info(f"Found real CVE for {cwe_clean}: {cve_id}")
-                    return cve_id
-        except Exception as e:
-            logger.debug(f"NVD API call failed for {cwe_clean}: {e}")
-            
-        # Fallback to comprehensive mock data
-        mock_cves = {
-            "CWE-89": "CVE-2023-1234",  # SQL Injection
-            "CWE-78": "CVE-2023-5678",  # OS Command Injection
-            "CWE-79": "CVE-2023-9012",  # Cross-Site Scripting
-            "CWE-95": "CVE-2023-3456",  # Code Injection
-            "CWE-22": "CVE-2023-7890",  # Path Traversal
-            "CWE-120": "CVE-2023-2345", # Buffer Overflow
-            "CWE-502": "CVE-2023-6789", # Deserialization
-            "CWE-20": "CVE-2024-0001",  # Input Validation
-            "CWE-200": "CVE-2024-0002", # Information Exposure
-            "CWE-287": "CVE-2024-0003", # Authentication
-            "CWE-319": "CVE-2024-0007", # Cleartext Transmission
-            "CWE-352": "CVE-2024-0004", # CSRF
-            "CWE-434": "CVE-2024-0005", # File Upload
-            "CWE-601": "CVE-2024-0006", # Open Redirect
-        }
-        
-        result = mock_cves.get(cwe_clean, f"CVE-2024-{abs(hash(cwe_clean)) % 9999:04d}")
-        logger.debug(f"Using mock CVE for {cwe_clean}: {result}")
-        return result
-    
-    def _get_mock_cvss(self, cwe_id: str) -> float:
-        """Get mock CVSS score when database is unavailable."""
-        mock_scores = {
-            "CWE-89": 9.8,
-            "CWE-78": 9.8,
-            "CWE-95": 9.8,
-            "CWE-502": 9.8,
-            "CWE-79": 7.5,
-            "CWE-22": 7.5,
-            "CWE-120": 8.1
-        }
-        return mock_scores.get(cwe_id, 6.5)
-
     def query_cve_database(self, cwe_id: str, language: str = None) -> List[Dict[str, Any]]:
         """Query CVE database - using mock data only."""
         return []
@@ -1216,7 +805,7 @@ Vulnerability Name:"""
         # -----------------------------
         # 2) Eval / exec: keep only real calls, filter regex methods
         # -----------------------------
-        if "eval" in text_blob or "exec" in text_blob:
+        if cwe == "CWE-95":
             # Drop regex .exec() method calls (not dangerous)
             if '.exec(' in code or 'regex.exec(' in code.lower() or '/.*/.exec(' in code:
                 logger.info(
@@ -1239,7 +828,7 @@ Vulnerability Name:"""
         if "cursor.execute" in code or "conn.execute" in code:
             up = code.upper()
             # Parameterized SELECT -> safe
-            if ("?" in code or "%s" in code) and "SELECT" in up:
+            if re.search(r"\b(?:cursor|conn)\.execute\s*\([^,\n]+,\s*", code) and "SELECT" in up:
                 logger.info(
                     f"Dropping parameterized SQL (safe): "
                     f"file={v.get('file_path')} line={v.get('line_number')}"
@@ -1314,15 +903,38 @@ Vulnerability Name:"""
         logger.info(f"Scanning: {target_path}")
         logger.info("=" * 60)
 
-        self.clean_macos_artifacts(target_path)
-        semgrep_findings = self.run_semgrep_scan(target_path)
+        native_findings = self.run_native_scan(target_path)
+        if not self.taint_tracker:
+            records = []
+            for index, finding in enumerate(native_findings, start=1):
+                extra = finding["extra"]
+                cwe = extra["metadata"]["cwe"]
+                records.append(dict(
+                    sno=index,
+                    source=self.last_scan_engine,
+                    primary_language="Python",
+                    vulnerability=extra["message"],
+                    severity=self.calculate_severity(cwe, None),
+                    cwe_id=cwe,
+                    cve_id=None,
+                    file_path=finding["path"],
+                    line_number=finding["start"]["line"],
+                    code_snippet=extra["line"],
+                    taint_flow=None,
+                    retrieval_state="NOT_RETRIEVED",
+                    retrieval_score=None,
+                    evidence_ids=[],
+                    llm_conclusion=None,
+                    verification_status="unverified",
+                ))
+            return pd.DataFrame.from_records(records)
         records: List[Dict[str, Any]] = []
         
         # Process findings in batches for GPU efficiency - MAXIMUM SPEED
         batch_size = 16  # Increased for 32GB RAM
-        findings_batches = [semgrep_findings[i:i+batch_size] for i in range(0, len(semgrep_findings), batch_size)]
+        findings_batches = [native_findings[i:i+batch_size] for i in range(0, len(native_findings), batch_size)]
         
-        logger.info(f"Processing {len(semgrep_findings)} findings in {len(findings_batches)} batches (batch_size={batch_size})")
+        logger.info(f"Processing {len(native_findings)} findings in {len(findings_batches)} batches (batch_size={batch_size})")
 
         for batch_idx, batch in enumerate(findings_batches):
             logger.info(f"Processing batch {batch_idx+1}/{len(findings_batches)}")
@@ -1331,31 +943,14 @@ Vulnerability Name:"""
 
         df = pd.DataFrame(records)
         if not df.empty:
-            # Ensure no CVE IDs are null/NaN before processing
-            df['cve_id'] = df['cve_id'].fillna('CVE-2024-0000')
-            df['cve_id'] = df['cve_id'].replace(['', 'None', 'null', 'n/a', 'N/A', 'nan', 'NaN'], 'CVE-2024-0000')
-            
-            # Force replace any remaining n/a values
-            mask = df['cve_id'].str.upper().str.contains('N/A', na=False)
-            if mask.any():
-                for idx in df[mask].index:
-                    cwe = df.at[idx, 'cwe_id']
-                    df.at[idx, 'cve_id'] = self._get_mock_cve(cwe)
-            
+            # A source-code finding has no assigned CVE unless verified for this exact product.
+            df["cve_id"] = None
+
             severity_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
             df["severity_rank"] = df["severity"].map(severity_order).fillna(4)
             df = df.sort_values("severity_rank").drop(columns=["severity_rank"])
             df["sno"] = range(1, len(df) + 1)
             
-            # Final validation - log any remaining n/a values
-            na_cves = df[df['cve_id'].str.contains('n/a', case=False, na=False)]
-            if not na_cves.empty:
-                logger.warning(f"Found {len(na_cves)} records with n/a CVE IDs after processing")
-                for idx, row in na_cves.iterrows():
-                    new_cve = self._get_mock_cve(row['cwe_id'])
-                    df.at[idx, 'cve_id'] = new_cve
-                    logger.info(f"Fixed CVE ID for {row['file_path']}:{row['line_number']} -> {new_cve}")
-
         logger.info(f"\n✅ Final findings after taint-based refinement: {len(df)}")
         if not df.empty:
             for sev, count in df["severity"].value_counts().items():
@@ -1387,7 +982,7 @@ Vulnerability Name:"""
                 code_snippet = self.extract_code_snippet(abs_file, line)
                 language = self.detect_language(file_path)
 
-                cwe_id = self.extract_cwe_from_semgrep(f)
+                cwe_id = self.extract_cwe(f)
                 if not cwe_id:
                     cwe_id = self.classify_cwe_with_qwen(message, code_snippet)
 
@@ -1395,14 +990,9 @@ Vulnerability Name:"""
                 vuln_name = self.generate_precise_vulnerability_name(message, code_snippet, cwe_id, language)
                 cwe_clean = cwe_id.split(":")[0].strip() if ":" in cwe_id else cwe_id
 
-                # Get CVE data from database or use mock data
-                cve_results = self.query_cve_database(cwe_clean, language)
-                if cve_results:
-                    cve_id = cve_results[0].get('cve_id', self._get_mock_cve(cwe_clean))
-                    cvss_score = cve_results[0].get('cvss_score', self._get_mock_cvss(cwe_clean))
-                else:
-                    cve_id = self._get_mock_cve(cwe_clean)
-                    cvss_score = self._get_mock_cvss(cwe_clean)
+                # A CWE is a weakness class; no CVE is assigned by source scanning.
+                cve_id = None
+                cvss_score = None
 
                 severity = self.calculate_severity(cwe_clean, cvss_score)
 
@@ -1418,11 +1008,6 @@ Vulnerability Name:"""
                             logger.info(f"✅ Taint analysis: {file_path}:{line} appears safe")
                 except Exception as e:
                     logger.warning(f"Taint analysis failed for {file_path}:{line}: {e}")
-
-                # Ensure CVE ID is never None or empty
-                if not cve_id or str(cve_id).lower() in ['none', 'null', 'n/a', '', 'nan']:
-                    cve_id = self._get_mock_cve(cwe_clean)
-                    logger.info(f"Using mock CVE for {cwe_clean}: {cve_id}")
 
                 # Generate comprehensive AI analysis
                 ai_analysis = self.generate_comprehensive_analysis(
@@ -1445,7 +1030,7 @@ Vulnerability Name:"""
                     "sno": len(records) + 1,
                     "primary_language": language,
                     "vulnerability": vuln_name,
-                    "cve_id": cve_id if cve_id and str(cve_id).upper() not in ["N/A", "NULL", "NONE", ""] else self._get_mock_cve(cwe_clean),
+                    "cve_id": None,
                     "severity": severity,
                     "cwe_id": cwe_clean,
                     "file_path": file_path,
@@ -1471,7 +1056,7 @@ Vulnerability Name:"""
                     "business_impact": business_impact
                 }
                 
-                logger.debug(f"Created record with CVE ID: {cve_id} for {file_path}:{line}")
+                logger.debug(f"Created finding for {file_path}:{line} with CWE {cwe_clean}")
 
                 batch_data.append({
                     'finding': f,
@@ -1520,6 +1105,7 @@ Vulnerability Name:"""
                     
                     record = {
                         "sno": len(records) + 1,
+                        "source": self.last_scan_engine,
                         "primary_language": data['language'],
                         "vulnerability": data['vuln_name'],
                         "cve_id": data['cve_id'],
@@ -1547,7 +1133,6 @@ Vulnerability Name:"""
                         "business_impact": business_impact
                     }
                     
-                    record = self.refine_vulnerability(record)
                     if record:
                         records.append(record)
                 except Exception as e:
@@ -1558,6 +1143,8 @@ Vulnerability Name:"""
     
     def _batch_generate_analysis(self, batch_data: List[Dict[str, Any]]) -> List[Dict[str, str]]:
         """Generate AI analysis for multiple findings in parallel using GPU batching."""
+        if not self._ensure_model_loaded():
+            return [{} for _ in batch_data]
         try:
             # Prepare all prompts
             prompts = []
@@ -1673,31 +1260,14 @@ Response:"""
                 analyses.append(analysis)
             return analyses
         if not df.empty:
-            # Ensure no CVE IDs are null/NaN before processing
-            df['cve_id'] = df['cve_id'].fillna('CVE-2024-0000')
-            df['cve_id'] = df['cve_id'].replace(['', 'None', 'null', 'n/a', 'N/A', 'nan', 'NaN'], 'CVE-2024-0000')
-            
-            # Force replace any remaining n/a values
-            mask = df['cve_id'].str.upper().str.contains('N/A', na=False)
-            if mask.any():
-                for idx in df[mask].index:
-                    cwe = df.at[idx, 'cwe_id']
-                    df.at[idx, 'cve_id'] = self._get_mock_cve(cwe)
-            
+            # A source-code finding has no assigned CVE unless verified for this exact product.
+            df["cve_id"] = None
+
             severity_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
             df["severity_rank"] = df["severity"].map(severity_order).fillna(4)
             df = df.sort_values("severity_rank").drop(columns=["severity_rank"])
             df["sno"] = range(1, len(df) + 1)
             
-            # Final validation - log any remaining n/a values
-            na_cves = df[df['cve_id'].str.contains('n/a', case=False, na=False)]
-            if not na_cves.empty:
-                logger.warning(f"Found {len(na_cves)} records with n/a CVE IDs after processing")
-                for idx, row in na_cves.iterrows():
-                    new_cve = self._get_mock_cve(row['cwe_id'])
-                    df.at[idx, 'cve_id'] = new_cve
-                    logger.info(f"Fixed CVE ID for {row['file_path']}:{row['line_number']} -> {new_cve}")
-
         logger.info(f"\n✅ Final findings after taint-based refinement: {len(df)}")
         if not df.empty:
             for sev, count in df["severity"].value_counts().items():
@@ -1715,6 +1285,8 @@ Response:"""
 
     def generate_comprehensive_analysis(self, vulnerability: str, code_snippet: str, cwe_id: str, language: str, taint_flow: str = "", ast_tree: str = "") -> Dict[str, str]:
         """Generate comprehensive AI-powered analysis with structured sections."""
+        if not self._ensure_model_loaded():
+            return {}
         try:
             # Enhanced prompt with structured sections
             prompt = f"""You are an expert cybersecurity analyst and code quality expert. Analyze this vulnerability comprehensively and provide structured insights.
@@ -1987,12 +1559,6 @@ Response:"""
         else:
             return f"LOW TO MODERATE BUSINESS IMPACT: {base_impact}. Address as part of regular security maintenance."
 
-    def __del__(self):
-        try:
-            if hasattr(self, "semgrep_taint_rules_file") and self.semgrep_taint_rules_file.exists():
-                self.semgrep_taint_rules_file.unlink()
-        except Exception:
-            pass
 
 
 # ----------------------------------------------------------------------

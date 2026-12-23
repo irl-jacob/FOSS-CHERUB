@@ -29,22 +29,7 @@ except ImportError as exc:
     TREE_SITTER_AVAILABLE = False
     TREE_SITTER_IMPORT_ERROR = str(exc)
 
-# Language extensions mapping
-EXTENSION_TO_LANG: Dict[str, str] = {
-    ".py": "python",
-    ".js": "javascript",
-    ".jsx": "javascript",
-    ".ts": "javascript",
-    ".tsx": "javascript",
-    ".java": "java",
-    ".c": "c",
-    ".h": "c",
-    ".cpp": "cpp",
-    ".cc": "cpp",
-    ".cxx": "cpp",
-    ".hpp": "cpp",
-    ".hxx": "cpp",
-}
+from scanner.languages import EXTENSION_TO_LANGUAGE as EXTENSION_TO_LANG
 
 # Supported languages for tree-sitter (populated only when tree-sitter is installed)
 TREE_SITTER_LANGS: Dict[str, Tuple] = (

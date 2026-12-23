@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 try:
-    from click.testing import CliRunner
+    from typer.testing import CliRunner
     from app.cli.main import app
     CLI_AVAILABLE = True
 except ImportError:
@@ -25,7 +25,7 @@ class TestCLIReview(unittest.TestCase):
         """Test review diff command help."""
         result = self.runner.invoke(app, ["review", "--help"])
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("Review changed code", result.output)
+        self.assertIn("Review code", result.output)
 
     def test_review_diff_no_args(self):
         """Test review diff command with no arguments."""
@@ -59,7 +59,9 @@ class TestCLIReview(unittest.TestCase):
             "evaluation": {"state": "CORRECT"},
             "created_at": "2026-12-07T10:00:00",
         }
-        mock_service.review_diff_by_path.return_value = mock_result
+        from app.services.result import ReviewResult, LLMReviewResult
+        mock_result["llm_review"] = LLMReviewResult(**mock_result["llm_review"])
+        mock_service.review_diff_by_path.return_value = ReviewResult(**mock_result)
 
         result = self.runner.invoke(
             app,
@@ -90,7 +92,7 @@ class TestCLIScan(unittest.TestCase):
         """Test scan command help."""
         result = self.runner.invoke(app, ["scan", "--help"])
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("Scan a repository", result.output)
+        self.assertIn("Run vulnerability scanner", result.output)
 
     def test_scan_no_args(self):
         """Test scan command with no arguments."""
@@ -128,13 +130,16 @@ class TestCLIConfig(unittest.TestCase):
         """Test config show command."""
         result = self.runner.invoke(app, ["config", "show"])
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("Configuration", result.output)
+        self.assertIn("chat_provider", result.output)
 
     def test_config_set(self):
-        """Test config set command."""
-        result = self.runner.invoke(app, ["config", "set", "LOG_LEVEL", "DEBUG"])
-        self.assertEqual(result.exit_code, 0)
-        self.assertIn("LOG_LEVEL=DEBUG", result.output)
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"FOSS_CHERUB_SETTINGS_PATH": directory + "/settings.json"}):
+                result = self.runner.invoke(app, ["config", "set", "chat_model", "test-model"])
+                self.assertEqual(result.exit_code, 0)
+                with open(directory + "/settings.json") as stream:
+                    self.assertEqual(json.load(stream)["chat_model"], "test-model")
 
 
 @unittest.skipUnless(CLI_AVAILABLE, "CLI requires typer/click")
@@ -148,13 +153,13 @@ class TestCLIModels(unittest.TestCase):
         """Test models list command."""
         result = self.runner.invoke(app, ["models", "list"])
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("Model Providers", result.output)
+        self.assertIn("providers", result.output)
 
     def test_models_status(self):
         """Test models status command."""
         result = self.runner.invoke(app, ["models", "status"])
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("Model Configuration", result.output)
+        self.assertIn("chat_provider", result.output)
 
 
 @unittest.skipUnless(CLI_AVAILABLE, "CLI requires typer/click")
@@ -169,3 +174,78 @@ class TestCLICalibrate(unittest.TestCase):
         result = self.runner.invoke(app, ["calibrate", "--help"])
         self.assertEqual(result.exit_code, 0)
         self.assertIn("Calibrate evaluator thresholds", result.output)
+
+
+class TestCLIRegressions(unittest.TestCase):
+    def test_unauthorized_root_diagnostics_only_use_stderr(self):
+        import importlib
+        runner = CliRunner()
+        cases = [
+            (["calibrate", "calibrate", "."]),
+            (["index", "index", "."]),
+            (["history", "list", "."]),
+            (["scan", "scan", "."]),
+            (["review", "diff", ".", "--diff-text", "+x"]),
+        ]
+        for args in cases:
+            with self.subTest(command=args), patch("crag.security.is_authorized_root", return_value=False):
+                result = runner.invoke(app, args)
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Repository path not authorized", result.stderr)
+                self.assertIn("Authorized roots:", result.stderr)
+
+    def test_tty_export_is_plain_json_with_non_native_values(self):
+        from datetime import datetime
+        from pathlib import Path
+        payload = {"text": "[red]literal[/red] " + "x" * 200, "path": Path("review.json"), "created": datetime(2026, 12, 8)}
+        with patch("app.cli.commands.export.ReviewService") as reviews, \
+             patch("app.cli.commands.export.CRAGDatabase"), \
+             patch("app.cli.commands.export.to_json", return_value=payload):
+            reviews.return_value.get_review.return_value = object()
+            result = CliRunner().invoke(app, ["export", "export", "review-id"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), json.loads(json.dumps(payload, default=str)))
+
+    def test_config_set_does_not_save_environment_overrides(self):
+        import tempfile, os
+        from pathlib import Path
+        from app.services.config_service import ConfigService
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with patch.dict(os.environ, {"FOSS_CHERUB_SETTINGS_PATH": str(path)}):
+                service = ConfigService()
+                saved = service.load_saved()
+                saved["chat_model"] = "saved-model"
+                service.save(saved)
+                with patch.dict(os.environ, {"FOSS_CHERUB_CHAT_MODEL": "runtime-model"}):
+                    result = CliRunner().invoke(app, ["config", "set", "embedding_model", "new-embedding"])
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertEqual(service.load()["chat_model"], "runtime-model")
+                self.assertEqual(service.load_saved()["chat_model"], "saved-model")
+                self.assertEqual(service.load_saved()["embedding_model"], "new-embedding")
+
+    def test_models_switch_persists_choice(self):
+        import tempfile, os
+        from pathlib import Path
+        from app.services.config_service import ConfigService
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with patch.dict(os.environ, {"FOSS_CHERUB_SETTINGS_PATH": str(path)}):
+                result = CliRunner().invoke(app, ["models", "switch", "ollama", "--model", "qwen-test"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                saved = ConfigService(path).load_saved()
+                self.assertEqual(saved["chat_provider"], "ollama")
+                self.assertEqual(saved["chat_model"], "qwen-test")
+
+
+class TestBetaInferenceOptIn(unittest.TestCase):
+    def test_diff_defaults_off_and_llm_flag_opts_in(self):
+        from app.services.result import ReviewResult
+        for flags, enabled in (([], False), (["--no-llm"], False), (["--llm"], True)):
+            with self.subTest(flags=flags), patch("app.cli.commands.review._build_review_service") as build:
+                service = build.return_value
+                service.review_diff_by_path.return_value = ReviewResult()
+                response = CliRunner().invoke(app, ["review", "diff", ".", "--diff-text", "+x", *flags])
+                self.assertEqual(response.exit_code, 0, response.output)
+                self.assertEqual(service.review_diff_by_path.call_args.kwargs["enable_inference"], enabled)

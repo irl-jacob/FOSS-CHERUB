@@ -5,9 +5,8 @@
 
 import os
 import re
-from typing import List, Optional, Tuple
-
-from crag.config import AUTHORIZED_ROOTS
+from pathlib import Path
+from typing import List, Mapping, Optional, Tuple
 
 # Common secret patterns to redact from snippets before logging/model prompts
 SECRET_PATTERNS: List[re.Pattern] = [
@@ -21,53 +20,99 @@ SECRET_PATTERNS: List[re.Pattern] = [
     re.compile(r'(?i)(SESSION[_-]?ID|sessionid)\s*[:=]\s*["\']?[^\s"\']+'),
 ]
 
-
-def is_authorized_root(path: str) -> bool:
-    """Check if a path is within an authorized local root."""
-    abs_path = os.path.abspath(path)
-    for root in AUTHORIZED_ROOTS:
-        abs_root = os.path.abspath(root)
-        if abs_path == abs_root or abs_path.startswith(abs_root + os.sep):
-            return True
-    return False
+MAX_REPO_FILE_BYTES = 1_000_000
 
 
-def validate_path(path: str, root: Optional[str] = None) -> Tuple[bool, str]:
-    """Validate a file path for traversal and symlink attacks.
+def get_authorized_roots(env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Resolve authorized repository roots dynamically from environment or cwd."""
+    source = os.environ if env is None else env
+    raw = source.get("FOSS_CHERUB_AUTHORIZED_ROOTS", "")
+    roots = [item.strip() for item in raw.split(",") if item.strip()]
+    return roots or [os.getcwd()]
 
-    Returns (is_safe, canonical_path_or_error_message).
+
+def _canonical_root(path: str) -> str:
+    return os.path.realpath(os.path.abspath(path))
+
+
+def _is_within_root(candidate: str, root: str) -> bool:
+    return candidate == root or candidate.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def is_authorized_root(path: str, roots: Optional[List[str]] = None) -> bool:
+    """Check if a path is within any authorized local root (after realpath resolution)."""
+    candidate = _canonical_root(path)
+    allowed = roots if roots is not None else get_authorized_roots()
+    return any(_is_within_root(candidate, _canonical_root(root)) for root in allowed)
+
+
+def validate_path(
+    path: str, root: Optional[str] = None, *, roots: Optional[List[str]] = None
+) -> Tuple[bool, str]:
+    """Validate a file path for traversal and symlink attacks against allowed roots.
+
+    When ``root`` is provided, checks only that root; otherwise checks every
+    configured authorized root dynamically.
+    Returns ``(is_safe, canonical_path_or_error_message)``.
     """
     try:
-        abs_path = os.path.abspath(path)
-
-        # Resolve symlinks if the path exists
-        if os.path.exists(abs_path):
-            real_path = os.path.realpath(abs_path)
-        else:
-            real_path = abs_path
-
-        # Check for path traversal components
         if ".." in path.split(os.sep):
             return False, f"Path traversal detected: {path}"
 
-        # Authorized root check
-        check_root = root if root else (AUTHORIZED_ROOTS[0] if AUTHORIZED_ROOTS else os.getcwd())
-        abs_root = os.path.abspath(check_root)
-        if real_path != abs_root and not real_path.startswith(abs_root + os.sep):
+        real_path = _canonical_root(path)
+        allowed = [root] if root is not None else (roots if roots is not None else get_authorized_roots())
+        if not any(_is_within_root(real_path, _canonical_root(r)) for r in allowed):
             return False, f"Path outside authorized root: {real_path}"
 
         return True, real_path
+    except (OSError, ValueError) as exc:
+        return False, f"Path validation error: {exc}"
 
-    except (OSError, ValueError) as e:
-        return False, f"Path validation error: {e}"
+
+def authorize_repo_path(
+    repo_path: str,
+    *,
+    roots: Optional[List[str]] = None,
+    must_exist_dir: bool = False,
+) -> str:
+    """Authorize and canonicalize a repository path in a single call.
+
+    Raises ``ValueError`` with a user-facing diagnostic on failure.
+    """
+    allowed = roots if roots is not None else get_authorized_roots()
+    if not is_authorized_root(repo_path, roots=allowed):
+        raise ValueError(
+            f"Repository path not authorized: {repo_path}\nAuthorized roots: {allowed}"
+        )
+    ok, result = validate_path(repo_path, roots=allowed)
+    if not ok:
+        raise ValueError(f"Path validation failed: {result}")
+    if must_exist_dir and not Path(result).is_dir():
+        raise ValueError("Repository must be an existing directory")
+    return result
+
+
+def resolve_repo_file(
+    repo_root: str | Path,
+    relative_path: str | Path,
+    *,
+    max_bytes: int = MAX_REPO_FILE_BYTES,
+    must_exist: bool = True,
+) -> Path:
+    """Resolve a repository-relative file safely inside ``repo_root``."""
+    root = Path(repo_root).resolve()
+    target = (root / relative_path).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("File path is outside the repository")
+    if must_exist and not target.is_file():
+        raise ValueError("File must be an existing regular repository file")
+    if target.exists() and target.stat().st_size > max_bytes:
+        raise ValueError("File exceeds maximum allowed size")
+    return target
 
 
 def redact_secrets(text: str) -> str:
-    """Redact common secret patterns from text.
-
-    Returns the text with secrets replaced by [REDACTED].
-    Logs nothing about the secrets themselves.
-    """
+    """Redact common secret patterns from text."""
     if not text:
         return text
     result = text
@@ -84,24 +129,30 @@ def redact_snippet(code_snippet: Optional[str]) -> Optional[str]:
 
 
 def sanitize_for_telemetry(text: Optional[str]) -> Optional[str]:
-    """Sanitize text for telemetry: redact secrets, truncate, hash-sensitive parts.
-
-    Never stores raw source code in telemetry.
-    """
+    """Sanitize text for telemetry: redact secrets, truncate, hash-sensitive parts."""
     if text is None:
         return None
     redacted = redact_secrets(text)
-    # Truncate to first 200 chars to avoid storing large snippets
     if len(redacted) > 200:
         redacted = redacted[:200] + "..."
     return redacted
 
 
+# Note: kept only for backwards compatibility; prefer get_authorized_roots().
+def __getattr__(name: str):
+    if name == "AUTHORIZED_ROOTS":
+        return get_authorized_roots()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
+    "MAX_REPO_FILE_BYTES",
+    "get_authorized_roots",
     "is_authorized_root",
     "validate_path",
+    "authorize_repo_path",
+    "resolve_repo_file",
     "redact_secrets",
     "redact_snippet",
     "sanitize_for_telemetry",
-    "AUTHORIZED_ROOTS",
 ]

@@ -1,6 +1,6 @@
 # db/adapter.py - Canonical database layer for FOSS-CHERUB
 #
-# Supports both SQLite (default, local-first) and PostgreSQL (production).
+# SQLite is the local application backend; PostgreSQL access requires an existing schema.
 # Provides CRUD accessors for all canonical schema tables.
 # Migration management is delegated to db/migrations.py.
 
@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -23,8 +24,9 @@ except ImportError:  # pragma: no cover - PostgreSQL optional
 class DatabaseAdapter:
     """Unified database adapter for FOSS-CHERUB.
 
-    Uses SQLite by default (local-first, zero-config). Falls back to
-    PostgreSQL when POSTGRES_* env vars are set and psycopg2 is installed.
+    Uses SQLite by default (local-first, zero-config). Explicit PostgreSQL
+    access requires psycopg2, DB_* settings, and an existing compatible schema.
+    Application migrations and FTS are SQLite-specific.
     """
 
     def __init__(self, db_path: Optional[str] = None, use_postgres: bool = False):
@@ -84,10 +86,47 @@ class DatabaseAdapter:
                 return value
         return value
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self.conn.commit()
+            else:
+                self.conn.rollback()
+        finally:
+            self.close()
+        return False
+
+    @contextmanager
+    def transaction(self):
+        """Own a transaction, or isolate our writes in an existing one."""
+        nested = (self.conn.get_transaction_status() != 0 if self.use_postgres
+                  else self.conn.in_transaction)
+        savepoint = "sp_" + uuid.uuid4().hex
+        self._execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN")
+        try:
+            yield self
+            self._execute(f"RELEASE SAVEPOINT {savepoint}" if nested else "COMMIT")
+        except BaseException:
+            if nested:
+                self._execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                self._execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                self._execute("ROLLBACK")
+            raise
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def rollback(self) -> None:
+        self.conn.rollback()
+
     def _execute(self, sql: str, params: tuple = ()) -> Any:
         if self.use_postgres:
             cur = self.conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute(sql, params)
+            cur.execute(sql.replace("?", "%s"), params)
             return cur
         else:
             cur = self.conn.cursor()
@@ -154,8 +193,8 @@ class DatabaseAdapter:
             """
             INSERT INTO snapshots
                 (id, repository_id, snapshot_type, head_commit,
-                 index_tree_sha, working_tree_sha, is_dirty)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                 index_tree_sha, working_tree_sha, is_dirty, indexed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 snap_id,
@@ -165,6 +204,7 @@ class DatabaseAdapter:
                 index_tree_sha,
                 working_tree_sha,
                 is_dirty,
+                self._now(),
             ),
         )
         return snap_id
@@ -230,6 +270,7 @@ class DatabaseAdapter:
         file_path: str,
         line_number: int,
         cwe_id: Optional[str] = None,
+        cve_id: Optional[str] = None,
         severity: Optional[str] = None,
         code_snippet: Optional[str] = None,
         taint_flow: Optional[str] = None,
@@ -247,8 +288,8 @@ class DatabaseAdapter:
                 (id, scan_id, repository_id, source, cwe_id, severity,
                  file_path, line_number, code_snippet, taint_flow,
                  retrieval_state, retrieval_score, evidence_ids,
-                 llm_conclusion, llm_confidence, verification_status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 llm_conclusion, llm_confidence, verification_status, cve_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 finding_id,
@@ -267,6 +308,7 @@ class DatabaseAdapter:
                 llm_conclusion,
                 llm_confidence,
                 verification_status,
+                cve_id,
             ),
         )
         return finding_id
@@ -563,17 +605,18 @@ class DatabaseAdapter:
         return self._lastrowid(cur)
 
     def get_embeddings_by_model(
-        self, embedding_model_id: str, limit: int = 10000
+        self, embedding_model_id: str, repository_id: str, snapshot_id: str, limit: int = 10000
     ) -> List[Dict[str, Any]]:
         cur = self._execute(
             """
-            SELECT ce.*, cu.path, cu.start_line, cu.end_line, cu.content
+            SELECT cu.*, ce.code_unit_id, ce.embedding_model_id, ce.embedding
             FROM code_embeddings ce
             JOIN code_units cu ON ce.code_unit_id = cu.id
-            WHERE ce.embedding_model_id = ?
+            WHERE ce.embedding_model_id = ? AND cu.repository_id = ? AND cu.snapshot_id = ?
+            ORDER BY cu.id
             LIMIT ?
             """,
-            (embedding_model_id, limit),
+            (embedding_model_id, repository_id, snapshot_id, limit),
         )
         return self._fetchall(cur)
 
@@ -666,6 +709,7 @@ class DatabaseAdapter:
         evidence_citations: Optional[List[str]] = None,
         verification_status: Optional[str] = None,
         completed_at: Optional[str] = None,
+        result_payload: Optional[str] = None,
     ) -> None:
         fields: List[str] = []
         params: List[Any] = []
@@ -705,6 +749,9 @@ class DatabaseAdapter:
         if completed_at is not None:
             fields.append("completed_at = ?")
             params.append(completed_at)
+        if result_payload is not None:
+            fields.append("result_payload = ?")
+            params.append(result_payload)
         if not fields:
             return
         params.append(review_id)

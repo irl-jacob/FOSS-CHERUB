@@ -1,37 +1,38 @@
 # crag/llm/ollama.py - Ollama provider adapter
 #
 # Supports both chat (reasoning) and embeddings via local Ollama.
-# External provider opt-in is required — Ollama is the default local path.
 
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 import requests
 
 from crag.llm.providers import ChatModel, EmbeddingModel
+
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_CHAT_MODEL = "qwen2.5-coder:7b"
+DEFAULT_OLLAMA_EMBED_MODEL = "nomic-embed-text"
 
 
 class OllamaChatModel(ChatModel):
     """Ollama chat model adapter (local inference)."""
 
     def __init__(self, model: Optional[str] = None, base_url: Optional[str] = None):
-        self.model = model or "qwen2.5-coder:7b"
-        self.base_url = base_url or "http://127.0.0.1:11434"
+        self.model = model or DEFAULT_OLLAMA_CHAT_MODEL
+        self.base_url = (base_url or DEFAULT_OLLAMA_BASE_URL).rstrip("/")
 
-    async def complete(
-        self, messages: List[Dict[str, str]], **kwargs
-    ) -> str:
+    async def complete(self, messages: List[Dict[str, str]], **kwargs) -> str:
         """Generate a chat completion via Ollama."""
-        import json
-
         payload = {
             "model": self.model,
             "messages": messages,
             "stream": False,
         }
-        # Merge provider-specific options
-        for key in ("temperature", "top_p", "num_predict", "seed"):
-            if key in kwargs:
-                payload[key] = kwargs[key]
+        options = {key: kwargs[key] for key in ("temperature", "top_p", "num_predict", "seed")
+                   if key in kwargs}
+        if "max_tokens" in kwargs and "num_predict" not in options:
+            options["num_predict"] = kwargs["max_tokens"]
+        if options:
+            payload["options"] = options
 
         resp = requests.post(
             f"{self.base_url}/api/chat",
@@ -42,6 +43,21 @@ class OllamaChatModel(ChatModel):
         data = resp.json()
         return data.get("message", {}).get("content", "")
 
+    def probe(self, timeout: int = 10) -> bool:
+        """Send a minimal bounded chat request to verify reachability."""
+        resp = requests.post(
+            f"{self.base_url}/api/chat",
+            json={
+                "model": self.model,
+                "messages": [{"role": "user", "content": "Reply OK"}],
+                "stream": False,
+                "options": {"num_predict": 2},
+            },
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        return True
+
     def max_tokens(self) -> int:
         """Return max context window. Ollama models vary; default 8192."""
         return 8192
@@ -50,11 +66,10 @@ class OllamaChatModel(ChatModel):
 class OllamaEmbeddingModel(EmbeddingModel):
     """Ollama embedding model adapter (local embeddings)."""
 
-    def __init__(self, model_id: Optional[str] = None):
-        # model_id format: "ollama:name:revision"
-        parts = (model_id or "ollama:nomic-embed-text:latest").split(":")
-        self.model = parts[1] if len(parts) > 1 else "nomic-embed-text"
-        self.base_url = "http://127.0.0.1:11434"
+    def __init__(self, model_id: Optional[str] = None, base_url: Optional[str] = None):
+        parts = (model_id or f"ollama:{DEFAULT_OLLAMA_EMBED_MODEL}:latest").split(":")
+        self.model = parts[1] if len(parts) > 1 else DEFAULT_OLLAMA_EMBED_MODEL
+        self.base_url = (base_url or DEFAULT_OLLAMA_BASE_URL).rstrip("/")
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         """Embed texts via Ollama."""
@@ -71,11 +86,16 @@ class OllamaEmbeddingModel(EmbeddingModel):
         return embeddings
 
     def dimensions(self) -> int:
-        """Return embedding dimensionality."""
-        return 768  # nomic-embed-text default
+        return 768
 
     def model_id(self) -> str:
         return f"ollama:{self.model}:latest"
 
 
-__all__ = ["OllamaChatModel", "OllamaEmbeddingModel"]
+__all__ = [
+    "DEFAULT_OLLAMA_BASE_URL",
+    "DEFAULT_OLLAMA_CHAT_MODEL",
+    "DEFAULT_OLLAMA_EMBED_MODEL",
+    "OllamaChatModel",
+    "OllamaEmbeddingModel",
+]

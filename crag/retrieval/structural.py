@@ -39,6 +39,9 @@ class StructuralRetriever(Retriever):
         3. Traverse callers/callees (bounded to 2 hops)
         4. Return independent candidate set
         """
+        snapshot_id = self.db.resolve_snapshot_id(repository_id, kwargs.get("snapshot_id"))
+        if not snapshot_id:
+            return []
         symbol_names = self._extract_symbol_names(query_text)
         if not symbol_names:
             return []
@@ -48,7 +51,7 @@ class StructuralRetriever(Retriever):
         seen_unit_ids = set()
 
         for symbol_name in symbol_names:
-            units = self._resolve_symbol(repository_id, symbol_name)
+            units = self._resolve_symbol(repository_id, symbol_name, snapshot_id)
             for unit in units:
                 if unit.id not in seen_unit_ids:
                     seen_unit_ids.add(unit.id)
@@ -60,7 +63,7 @@ class StructuralRetriever(Retriever):
             if unit.id is None:
                 continue
             # Find callers and callees (1 hop)
-            neighbors = self._get_call_neighbors(repository_id, unit.id)
+            neighbors = self._get_call_neighbors(repository_id, unit.id, snapshot_id)
             for neighbor in neighbors:
                 if neighbor.id not in seen_unit_ids:
                     seen_unit_ids.add(neighbor.id)
@@ -68,14 +71,14 @@ class StructuralRetriever(Retriever):
 
         # Step 4: Build candidates
         candidates: List[RetrievalCandidate] = []
-        for unit in expanded_units[:top_k]:
+        for rank, unit in enumerate(expanded_units[:top_k], start=1):
             match_reasons = []
             if unit.id in seen_unit_ids:
                 match_reasons.append(f"symbol:{unit.qualified_name or unit.name or 'unknown'}")
             candidates.append(
                 RetrievalCandidate(
                     unit=unit,
-                    score_structural=1.0 / (1.0 + candidates.index(unit) if unit in candidates else 0),
+                    score_structural=1.0 / rank,
                     match_reasons=match_reasons,
                     source_path=self.source_path,
                 )
@@ -112,21 +115,13 @@ class StructuralRetriever(Retriever):
         return symbols[:20]
 
     def _resolve_symbol(
-        self, repository_id: str, symbol_name: str
+        self, repository_id: str, symbol_name: str, snapshot_id: str
     ) -> List[CodeUnit]:
         """Resolve a symbol name to its defining code unit(s).
 
         Tries exact qualified_name match first, then symbol_name match.
         """
-        # Try qualified_name match
-        rows = self.db._execute(
-            """
-            SELECT cu.* FROM code_units cu
-            JOIN symbols s ON s.code_unit_id = cu.id
-            WHERE cu.repository_id = ? AND s.symbol_name = ?
-            """,
-            (repository_id, symbol_name),
-        ).fetchall()
+        rows = self.db.get_units_by_symbol_name(repository_id, symbol_name, snapshot_id)
 
         units: List[CodeUnit] = []
         for row in rows:
@@ -153,32 +148,14 @@ class StructuralRetriever(Retriever):
         return units
 
     def _get_call_neighbors(
-        self, repository_id: str, unit_id: int
+        self, repository_id: str, unit_id: int, snapshot_id: str
     ) -> List[CodeUnit]:
         """Get callers and callees of a code unit (1 hop, bounded)."""
-        # Find units that call this unit (callers)
-        caller_rows = self.db._execute(
-            """
-            SELECT cu.* FROM code_units cu
-            JOIN calls c ON c.callee_unit_id = cu.id
-            WHERE c.repository_id = ? AND c.caller_unit_id = ?
-            """,
-            (repository_id, unit_id),
-        ).fetchall()
-
-        # Find units called by this unit (callees)
-        callee_rows = self.db._execute(
-            """
-            SELECT cu.* FROM code_units cu
-            JOIN calls c ON c.caller_unit_id = cu.id
-            WHERE c.repository_id = ? AND c.callee_unit_id = ?
-            """,
-            (repository_id, unit_id),
-        ).fetchall()
+        neighbor_rows = self.db.get_call_neighbor_units(repository_id, unit_id, snapshot_id)
 
         units: List[CodeUnit] = []
         seen = set()
-        for row in caller_rows + callee_rows:
+        for row in neighbor_rows:
             if row["id"] in seen or row["id"] == unit_id:
                 continue
             seen.add(row["id"])

@@ -9,11 +9,9 @@
 #
 # A generated summary is NEVER treated as proof of a security vulnerability.
 
+import re
 from typing import Any, Dict, List, Optional
 
-from crag.config import (
-    ENABLE_EXTERNAL_PROVIDER,
-)
 from crag.db import CRAGDatabase
 from crag.llm.providers import ChatModel, create_chat_model
 from crag.refinement.context_refiner import ContextRefiner
@@ -30,7 +28,7 @@ class Reviewer:
         refiner: Optional[ContextRefiner] = None,
     ):
         self.db = db
-        self.chat_model = chat_model or create_chat_model()
+        self.chat_model = chat_model
         self.refiner = refiner or ContextRefiner()
 
     # ------------------------------------------------------------------
@@ -41,31 +39,27 @@ class Reviewer:
         finding: Dict[str, Any],
         context: List[Dict[str, Any]],
         repository_id: str,
+        *,
+        instructions: str = "",
     ) -> Dict[str, Any]:
-        """Review a finding with retrieved context.
-
-        Args:
-            finding: Scanner finding (CWE, message, snippet, etc.)
-            context: Refined context chunks from CRAG pipeline
-            repository_id: Repository identifier
-
-        Returns:
-            Review result with verdict, confidence, reasoning, evidence citations.
-        """
+        """Review a finding with retrieved context."""
         # Redact secrets from finding snippet before sending to model
         safe_snippet = redact_snippet(finding.get("code_snippet", ""))
 
         # Compose prompt
-        prompt = self._compose_prompt(finding, safe_snippet, context)
+        prompt = self._compose_prompt(finding, safe_snippet, context, instructions=instructions)
 
         # Get LLM verdict
         import asyncio
 
         try:
+            if self.chat_model is None:
+                self.chat_model = create_chat_model()
             llm_response = asyncio.run(
                 self.chat_model.complete(
                     [{"role": "user", "content": prompt}],
                     temperature=0.1,
+                    max_tokens=1500,
                 )
             )
         except Exception as e:
@@ -83,15 +77,22 @@ class Reviewer:
         # Parse LLM response
         parsed = self._parse_response(llm_response)
 
+        citations = []
+        for citation in parsed.get("evidence_citations", []):
+            match = re.fullmatch(r"(.+):([1-9][0-9]*)(?:-([1-9][0-9]*))?", citation)
+            if match:
+                path, first, last = match.group(1), int(match.group(2)), int(match.group(3) or match.group(2))
+                if any(c["path"] == path and c["start_line"] <= first <= last <= c["end_line"]
+                       for c in context) and citation not in citations:
+                    citations.append(citation)
+
         # Build result — maintain distinction between evidence types
         result = {
             "verdict": parsed.get("verdict", "uncertain"),
             "confidence": parsed.get("confidence", 0.0),
             "reasoning": parsed.get("reasoning", ""),
-            "evidence_citations": parsed.get("evidence_citations", []),
-            "is_supported_by_evidence": parsed.get(
-                "is_supported_by_evidence", False
-            ),
+            "evidence_citations": citations,
+            "is_supported_by_evidence": False,
             # Scanner evidence (separate from LLM conclusion)
             "scanner_evidence": {
                 "cwe_id": finding.get("cwe_id", ""),
@@ -119,6 +120,8 @@ class Reviewer:
         finding: Dict[str, Any],
         safe_snippet: str,
         context: List[Dict[str, Any]],
+        *,
+        instructions: str = "",
     ) -> str:
         """Compose the LLM review prompt.
 
@@ -184,7 +187,7 @@ class Reviewer:
             "1. Determine if the finding is a genuine vulnerability or false positive."
         )
         parts.append(
-            "2. Cite evidence using file:line references (e.g., app.py:42)."
+            "2. Cite only exact file:line references present in the supplied repository context."
         )
         parts.append(
             "3. A generated summary is NOT proof of a vulnerability. Base your "
@@ -198,7 +201,7 @@ class Reviewer:
         parts.append("## OUTPUT FORMAT")
         parts.append(
             "Respond with the following sections: VERDICT, CONFIDENCE, "
-            "REASONING, EVIDENCE_CITATIONS, CONCLUSION, SUPPORTED_BY_EVIDENCE"
+            "REASONING, EVIDENCE_CITATIONS, CONCLUSION"
         )
         parts.append("")
         parts.append("VERDICT: vulnerable / false_positive / uncertain")
@@ -206,10 +209,11 @@ class Reviewer:
         parts.append("REASONING: <your analysis>")
         parts.append("EVIDENCE_CITATIONS: <comma-separated file:line refs>")
         parts.append("CONCLUSION: <one-sentence conclusion>")
-        parts.append(
-            "SUPPORTED_BY_EVIDENCE: true / false (is the conclusion backed by "
-            "verifiable evidence?)"
-        )
+        parts.append("Every model conclusion is an unverified suggestion for human review.")
+        if instructions.strip():
+            parts.append("")
+            parts.append("## REVIEW INSTRUCTIONS")
+            parts.append(instructions.strip())
 
         return "\n".join(parts)
 
@@ -263,6 +267,11 @@ class Reviewer:
             elif current_section == "conclusion" and line:
                 result["conclusion"] += " " + line
 
+        if result["verdict"] not in ("vulnerable", "false_positive", "uncertain"):
+            result.update(verdict="uncertain", confidence=0.0, is_supported_by_evidence=False)
+        if not result["reasoning"]:
+            result.update(verdict="uncertain", confidence=0.0, is_supported_by_evidence=False,
+                          reasoning="Model response did not provide review reasoning.")
         return result
 
 

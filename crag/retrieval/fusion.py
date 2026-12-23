@@ -42,7 +42,7 @@ def fuse_candidates(
         for rank, candidate in enumerate(candidates, start=1):
             unit_key = _unit_key(candidate.unit)
             if unit_key not in by_unit:
-                by_unit[unit_key] = candidate
+                by_unit[unit_key] = candidate.model_copy(deep=True)
                 # Reset scores for non-source_path fields
                 by_unit[unit_key].score_lexical = 0.0
                 by_unit[unit_key].score_semantic = 0.0
@@ -113,7 +113,7 @@ def deduplicate_candidates(
     for c in candidates:
         key = _unit_key(c.unit)
         if key not in by_key:
-            by_key[key] = c
+            by_key[key] = c.model_copy(deep=True)
         else:
             existing = by_key[key]
             # Keep higher RRF score
@@ -185,8 +185,8 @@ def rerank_with_structural_boost(
 def _unit_key(unit: CodeUnit) -> str:
     """Generate a unique key for a code unit."""
     if unit.id is not None:
-        return f"id:{unit.id}"
-    return f"{unit.repository_id}:{unit.path}:{unit.start_line}-{unit.end_line}"
+        return f"{unit.repository_id}:{unit.snapshot_id}:id:{unit.id}"
+    return f"{unit.repository_id}:{unit.snapshot_id}:{unit.path}:{unit.start_line}-{unit.end_line}"
 
 
 __all__ = [

@@ -1,0 +1,21 @@
+name: Python beta checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
+      - run: cd /tmp && foss-cherub --help
+      - run: python -m tests.benchmark.scanner_accuracy
+      - run: python -m unittest discover -s tests/unit
+      - run: python -m unittest discover -s tests/integration
+      - run: python -m unittest tests.test_migrations tests.test_foundation

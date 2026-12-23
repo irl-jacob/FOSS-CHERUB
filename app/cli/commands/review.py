@@ -1,29 +1,29 @@
-"""Review command: diff-driven and finding-driven code review."""
+"""Review command: diff-driven, finding-driven, and commit-range code review."""
 
 import json
 import subprocess
-import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 import typer
-from rich.console import Console
+from rich.markdown import Markdown
 
-from app.services.review_service import ReviewService
-from crag.db import CRAGDatabase
-from crag.pipeline import CRAGPipeline, _build_default_retrievers
-from crag.security import is_authorized_root, validate_path
-from crag.config import AUTHORIZED_ROOTS
+from app.cli.output import (
+    authorize_or_exit,
+    console,
+    emit_error,
+    is_piped,
+    render_json,
+    render_result_json,
+    render_sarif,
+)
+from crag.git_reader import diff_text as git_diff_text, extract_changed_files
 
 review_app = typer.Typer(help="Review code for security findings")
-console = Console()
 
 
-def _is_piped() -> bool:
-    return not sys.stdout.isatty()
-
-
-def _render_json(data: Any) -> None:
-    console.print(json.dumps(data, indent=2, default=str))
+def _build_review_service(repo_path: str):
+    from app.cli.main import _build_review_service as build
+    return build(repo_path)
 
 
 def _render_review_tty(result: Any) -> None:
@@ -33,44 +33,29 @@ def _render_review_tty(result: Any) -> None:
     console.print(f"Retrieval score: {result.retrieval_score:.2f}")
     console.print(f"Correction rounds: {result.correction_rounds}")
     console.print(f"Context chunks: {len(result.context)}")
+    errors = result.evaluation.get("retrieval_errors", {})
+    if errors:
+        console.print("Retrieval incomplete: " + ", ".join(sorted(errors)))
     console.print("")
-    console.print("[bold cyan]LLM Review[/bold cyan]")
+    console.print("[bold cyan]AI review · unverified[/bold cyan]")
     lr = result.llm_review
     console.print(f"Verdict: {lr.verdict}")
-    console.print(f"Confidence: {lr.confidence:.2f}")
+    console.print(f"Model confidence: {lr.confidence:.2f}")
     console.print(f"Reasoning: {lr.reasoning}")
     console.print(f"Evidence citations: {', '.join(lr.evidence_citations) if lr.evidence_citations else 'none'}")
-    console.print(f"Supported by evidence: {lr.is_supported_by_evidence}")
+    console.print("Verification: unverified (model suggestions require human review)")
     console.print("")
-    console.print(f"Scanner evidence:")
-    se = result.evidence_citations
+    console.print("Retrieved snapshot evidence:")
     console.print(f"  Evidence citations: {', '.join(result.evidence_citations) if result.evidence_citations else 'none'}")
 
 
-def _get_git_diff(repo_path: str, staged: bool, worktree: bool, base: Optional[str]) -> str:
-    if base:
-        cmd = ["git", "diff", base, "HEAD"]
-    elif staged:
-        cmd = ["git", "diff", "--cached"]
-    elif worktree:
-        cmd = ["git", "diff"]
+def _emit_review_result(result: Any, output: Optional[str]) -> None:
+    if output == "sarif":
+        render_sarif(result)
+    elif is_piped() or output == "json":
+        render_result_json(result)
     else:
-        cmd = ["git", "diff", "HEAD"]
-    result = subprocess.run(cmd, cwd=repo_path, capture_output=True, text=True)
-    return result.stdout
-
-
-def _extract_changed_files(diff_text: str) -> List[str]:
-    import re
-
-    files: List[str] = []
-    for line in diff_text.splitlines():
-        m = re.match(r"^(?:\+\+\+|---) (?:a/|b/)?(.+)$", line)
-        if m:
-            path = m.group(1)
-            if path != "/dev/null" and path not in files:
-                files.append(path)
-    return files
+        _render_review_tty(result)
 
 
 @review_app.command()
@@ -82,63 +67,32 @@ def diff(
     diff_text: Optional[str] = typer.Option(None, "--diff-text", help="Diff text inline"),
     diff_file: Optional[str] = typer.Option(None, "--diff-file", help="Path to diff file"),
     output: Optional[str] = typer.Option(None, "--output", help="Output format: json|sarif"),
-    no_llm: bool = typer.Option(False, "--no-llm", help="Scanner-only, skip LLM reasoning"),
+    no_llm: bool = typer.Option(True, "--no-llm/--llm", help="Experimental AI review is disabled by default"),
 ) -> None:
     """Review changed code via diff (Workflow A)."""
     service = _build_review_service(repo_path)
+    try:
+        with service.db.transaction():
+            if diff_text:
+                diff_content = diff_text
+            elif diff_file:
+                with open(diff_file, "r", encoding="utf-8") as handle:
+                    diff_content = handle.read()
+            else:
+                diff_content = git_diff_text(repo_path, staged=staged, worktree=worktree, base=base)
 
-    # Build diff text
-    if diff_text:
-        diff_content = diff_text
-    elif diff_file:
-        with open(diff_file, "r") as f:
-            diff_content = f.read()
-    else:
-        diff_content = _get_git_diff(repo_path, staged, worktree, base)
+            changed_files = extract_changed_files(diff_content)
+            result = service.review_diff_by_path(
+                repo_path=repo_path,
+                diff_text=diff_content,
+                changed_files=changed_files,
+                enable_inference=not no_llm,
+            )
+            service.persist_review(result)
+    finally:
+        service.db.close()
 
-    changed_files = _extract_changed_files(diff_content)
-
-    result = service.review_diff_by_path(
-        repo_path=repo_path,
-        diff_text=diff_content,
-        changed_files=changed_files,
-    )
-
-    if _is_piped() or output == "json":
-        _render_json(
-            {
-                "review_id": result.review_id,
-                "repository_id": result.repository_id,
-                "workflow": result.workflow,
-                "retrieval_state": result.retrieval_state,
-                "retrieval_score": result.retrieval_score,
-                "correction_rounds": result.correction_rounds,
-                "context": [
-                    {
-                        "path": c.path,
-                        "unit_type": c.unit_type,
-                        "name": c.name,
-                        "start_line": c.start_line,
-                        "end_line": c.end_line,
-                        "selection_reasons": c.selection_reasons,
-                        "source_path": c.source_path,
-                        "rank_rrf": c.rank_rrf,
-                    }
-                    for c in result.context
-                ],
-                "llm_review": {
-                    "verdict": result.llm_review.verdict,
-                    "confidence": result.llm_review.confidence,
-                    "reasoning": result.llm_review.reasoning,
-                    "evidence_citations": result.llm_review.evidence_citations,
-                    "is_supported_by_evidence": result.llm_review.is_supported_by_evidence,
-                },
-                "evidence_citations": result.evidence_citations,
-                "evaluation": result.evaluation,
-            }
-        )
-    else:
-        _render_review_tty(result)
+    _emit_review_result(result, output)
 
 
 @review_app.command()
@@ -146,50 +100,54 @@ def finding(
     repo_path: str = typer.Argument(..., help="Path to repository"),
     finding_file: str = typer.Argument(..., help="Path to finding JSON file"),
     output: Optional[str] = typer.Option(None, "--output", help="Output format: json|sarif"),
+    no_llm: bool = typer.Option(True, "--no-llm/--llm", help="Experimental AI review is disabled by default"),
 ) -> None:
     """Review a scanner finding (Workflow B)."""
     service = _build_review_service(repo_path)
+    try:
+        with service.db.transaction():
+            with open(finding_file, "r", encoding="utf-8") as handle:
+                finding_payload = json.load(handle)
+            result = service.review_finding_by_path(
+                repo_path=repo_path,
+                finding=finding_payload,
+                enable_inference=not no_llm,
+            )
+            service.persist_review(result)
+    finally:
+        service.db.close()
 
-    with open(finding_file, "r") as f:
-        finding = json.load(f)
+    _emit_review_result(result, output)
 
-    result = service.review_finding_by_path(
-        repo_path=repo_path,
-        finding=finding,
-    )
 
-    if _is_piped() or output == "json":
-        _render_json(
-            {
-                "review_id": result.review_id,
-                "repository_id": result.repository_id,
-                "workflow": result.workflow,
-                "retrieval_state": result.retrieval_state,
-                "retrieval_score": result.retrieval_score,
-                "correction_rounds": result.correction_rounds,
-                "context": [
-                    {
-                        "path": c.path,
-                        "unit_type": c.unit_type,
-                        "name": c.name,
-                        "start_line": c.start_line,
-                        "end_line": c.end_line,
-                        "selection_reasons": c.selection_reasons,
-                        "source_path": c.source_path,
-                        "rank_rrf": c.rank_rrf,
-                    }
-                    for c in result.context
-                ],
-                "llm_review": {
-                    "verdict": result.llm_review.verdict,
-                    "confidence": result.llm_review.confidence,
-                    "reasoning": result.llm_review.reasoning,
-                    "evidence_citations": result.llm_review.evidence_citations,
-                    "is_supported_by_evidence": result.llm_review.is_supported_by_evidence,
-                },
-                "evidence_citations": result.evidence_citations,
-                "evaluation": result.evaluation,
-            }
-        )
-    else:
-        _render_review_tty(result)
+@review_app.command("range")
+def review_commit_range(
+    base: str = typer.Option(...),
+    head: str = typer.Option(...),
+    repo_path: str = typer.Argument("."),
+    output: str = typer.Option("terminal"),
+    no_llm: bool = typer.Option(True, "--no-llm/--llm"),
+    fail_on: Optional[str] = typer.Option(None, "--fail-on"),
+):
+    """Review immutable Python changes between two Git commits."""
+    from app.services.range_review import markdown_report, review_range
+
+    path = authorize_or_exit(repo_path, must_exist_dir=True)
+    if output not in {"json", "markdown", "terminal"}:
+        raise typer.BadParameter("Output must be json, markdown or terminal")
+    if fail_on not in {None, "high", "medium", "low"}:
+        raise typer.BadParameter("Fail-on must be high, medium or low")
+    try:
+        result = review_range(path, base, head, enable_inference=not no_llm)
+        if output == "json":
+            render_json(result.to_dict())
+        elif output == "markdown":
+            typer.echo(markdown_report(result), nl=False)
+        else:
+            console.print(Markdown(markdown_report(result)))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        emit_error(str(exc), markup=False)
+        raise typer.Exit(1)
+    rank = {"high": 0, "medium": 1, "low": 2}
+    if fail_on and any(rank[f.severity] <= rank[fail_on] for f in result.findings):
+        raise typer.Exit(2)

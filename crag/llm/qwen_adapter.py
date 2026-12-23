@@ -7,9 +7,6 @@
 import os
 from typing import Any, Dict, List, Optional
 
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
 from crag.llm.providers import ChatModel
 
 
@@ -33,6 +30,9 @@ class QwenLocalChatModel(ChatModel):
             return False
 
         try:
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
             self._tokenizer = AutoTokenizer.from_pretrained(
                 self.model_path,
                 trust_remote_code=True,
@@ -67,6 +67,8 @@ class QwenLocalChatModel(ChatModel):
         prompt = self._build_prompt(messages)
 
         inputs = self._tokenizer(prompt, return_tensors="pt").to(self._device)
+
+        import torch
 
         with torch.no_grad():
             outputs = self._model.generate(

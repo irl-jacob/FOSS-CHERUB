@@ -5,33 +5,24 @@
 #   2. Parse each file with tree-sitter
 #   3. Write code_units, symbols, imports, calls within a transaction
 #   4. Sync FTS5 triggers
-#   5. Support incremental reindexing (skip unchanged by content_hash)
+#   5. Preserve complete evidence in every historical snapshot
 
+import hashlib
 import os
-from typing import Dict, List, Optional
+from pathlib import Path
+from typing import Dict
 
-from crag.config import (
-    INDEX_BATCH_SIZE,
-    MAX_INDEX_FILE_SIZE,
-)
+from crag.config import MAX_INDEX_FILE_SIZE
 from crag.db import CRAGDatabase
+from crag.git_reader import git, read_blob
+from crag.security import resolve_repo_file
 from crag.indexing.git_tracker import GitTracker
-from crag.indexing.tree_sitter_extractor import (
-    EXTENSION_TO_LANG,
-    TreeSitterExtractor,
-)
+from crag.indexing.tree_sitter_extractor import TreeSitterExtractor
 from crag.indexing.fts_sync import FTSSync
 
 
 class IndexingCoordinator:
-    """Orchestrates repository indexing with snapshot isolation.
-
-    Design principles:
-    - Each indexing run creates a NEW snapshot_id (never overwrites history).
-    - All DB writes for a single file happen within one transaction.
-    - Incremental reindex skips files whose content_hash matches.
-    - Deleted files are detected by comparing indexed paths vs tracked files.
-    """
+    """Build complete immutable snapshots in one atomic database transaction."""
 
     def __init__(self, db: CRAGDatabase, repo_path: str):
         self.db = db
@@ -40,143 +31,80 @@ class IndexingCoordinator:
         self.extractor = TreeSitterExtractor()
         self.fts_sync = FTSSync(db)
 
-    def index_repository(
-        self,
-        snapshot_type: str = "HEAD",
-        force_full: bool = False,
-    ) -> Dict:
-        """Run a full or incremental index of the repository.
+    def index_repository(self, snapshot_type: str = "HEAD", force_full: bool = False) -> Dict:
+        """Index the requested source; each new snapshot includes unchanged files.
 
-        Returns a dict with indexing statistics.
+        ``force_full`` remains accepted for callers; new snapshots always need
+        their own complete evidence, so every eligible file is parsed.
         """
-        # Step 1: Get or create repository
+        if snapshot_type not in ("HEAD", "INDEX", "WORKING_TREE", "UNTRACKED"):
+            raise ValueError("Unknown snapshot type: " + snapshot_type)
+        with self.db.transaction():
+            return self._index_repository(snapshot_type)
+
+    def _index_repository(self, snapshot_type: str) -> Dict:
         repo_id = self.db.get_or_create_repository(self.repo_path)
-
-        # Step 2: Get git state
-        git_state = self.git_tracker.get_snapshot_state()
-
-        # Step 3: Create a new snapshot for this indexing run
+        previous = self.db.get_latest_snapshot(repo_id)
+        previous_paths = self.db.get_indexed_file_paths(previous["id"]) if previous else set()
+        # Capture mutable Git references once; all object reads use these identities.
+        head = self.git_tracker.get_head_commit()
+        index = self.git_tracker.get_index_tree_sha()
+        tree = head if snapshot_type == "HEAD" else index
+        if snapshot_type in ("HEAD", "INDEX"):
+            if tree is None:
+                raise ValueError(f"{snapshot_type} snapshot is unavailable")
+            tracked = git(self.repo_path, "ls-tree", "-r", "--name-only", "-z", tree)
+        elif snapshot_type == "UNTRACKED":
+            tracked = git(self.repo_path, "ls-files", "--others", "--exclude-standard", "-z")
+        else:
+            tracked = git(self.repo_path, "ls-files", "-z")
+        paths = sorted(set(os.fsdecode(path) for path in tracked.split(b"\0") if path))
         snapshot_id = self.db.create_snapshot(
-            repository_id=repo_id,
-            snapshot_type=snapshot_type,
-            head_commit=git_state["head_commit"],
-            index_tree_sha=git_state["index_tree_sha"],
-            working_tree_sha=git_state["working_tree_sha"],
-            is_dirty=1 if git_state["is_dirty"] else 0,
+            repository_id=repo_id, snapshot_type=snapshot_type,
+            head_commit=head, index_tree_sha=index,
+            is_dirty=int(self.git_tracker.is_dirty()),
         )
-
-        # Step 4: Get tracked files
-        tracked_files = self.git_tracker.get_tracked_files()
-
-        # Step 5: Determine which files need indexing
-        files_to_index = self._select_files(
-            snapshot_id, tracked_files, force_full
-        )
-
-        # Step 6: Index each file
-        stats = {
-            "repository_id": repo_id,
-            "snapshot_id": snapshot_id,
-            "snapshot_type": snapshot_type,
-            "files_total": len(tracked_files),
-            "files_indexed": 0,
-            "files_skipped": 0,
-            "files_deleted": 0,
-            "units_created": 0,
-            "symbols_created": 0,
-            "imports_created": 0,
-            "calls_created": 0,
-        }
-
-        for rel_path in files_to_index:
-            result = self._index_file(repo_id, snapshot_id, rel_path)
+        stats = dict(repository_id=repo_id, snapshot_id=snapshot_id, snapshot_type=snapshot_type,
+                     files_total=len(paths), files_indexed=0, files_skipped=0,
+                     files_deleted=len(previous_paths - set(paths)), units_created=0,
+                     symbols_created=0, imports_created=0, calls_created=0)
+        working_hash = hashlib.sha256()
+        for path in paths:
+            try:
+                if snapshot_type in ("HEAD", "INDEX"):
+                    raw = read_blob(self.repo_path, tree, path, limit=MAX_INDEX_FILE_SIZE)
+                else:
+                    target = resolve_repo_file(self.repo_path, path, max_bytes=MAX_INDEX_FILE_SIZE)
+                    with target.open("rb") as stream:
+                        raw = stream.read(MAX_INDEX_FILE_SIZE + 1)
+                if len(raw) > MAX_INDEX_FILE_SIZE:
+                    raise ValueError("exceeds size limit")
+            except (OSError, ValueError):
+                stats["files_skipped"] += 1
+                continue
+            working_hash.update(os.fsencode(path) + b"\0" + raw + b"\0")
+            content = raw.decode("utf-8", errors="replace")
+            result = self._index_file(repo_id, snapshot_id, path, content)
             stats["files_indexed"] += 1
-            stats["units_created"] += result["units"]
-            stats["symbols_created"] += result["symbols"]
-            stats["imports_created"] += result["imports"]
-            stats["calls_created"] += result["calls"]
-
-        # Step 7: Detect deleted files (indexed paths no longer tracked)
-        deleted = self._detect_deleted_files(snapshot_id, tracked_files)
-        stats["files_deleted"] = len(deleted)
-
-        # Step 8: Sync FTS5
-        self.fts_sync.ensure_triggers()
-        fts_count = self.fts_sync.sync()
-        stats["fts_rows"] = fts_count
-
+            for key in ("units", "symbols", "imports", "calls"):
+                stats[key + "_created"] += result[key]
+        if snapshot_type in ("WORKING_TREE", "UNTRACKED"):
+            self.db.set_snapshot_working_tree_sha(snapshot_id, working_hash.hexdigest())
+        stats["fts_rows"] = self.fts_sync.sync()
         return stats
-
-    def _select_files(
-        self,
-        snapshot_id: str,
-        tracked_files: List[str],
-        force_full: bool,
-    ) -> List[str]:
-        """Select files that need indexing.
-
-        Skips files whose content_hash already matches (incremental).
-        Includes new files and files whose content has changed.
-        """
-        if force_full:
-            return list(tracked_files)
-
-        # Get already-indexed file hashes for this snapshot
-        indexed = self.db._execute(
-            """
-            SELECT path, file_hash FROM code_units
-            WHERE snapshot_id = ? AND unit_type = 'file'
-            """,
-            (snapshot_id,),
-        ).fetchall()
-
-        indexed_map = {row[0]: row[1] for row in indexed}
-
-        files_to_index: List[str] = []
-        for rel_path in tracked_files:
-            full_path = os.path.join(self.repo_path, rel_path)
-            # Skip files that are too large
-            try:
-                if os.path.getsize(full_path) > MAX_INDEX_FILE_SIZE:
-                    continue
-            except OSError:
-                continue
-
-            # Compute current content hash
-            try:
-                with open(full_path, "rb") as f:
-                    current_hash = self.db.sha256_bytes(f.read())
-            except (OSError, IOError):
-                continue
-
-            # Skip if hash matches (unchanged)
-            if rel_path in indexed_map and indexed_map[rel_path] == current_hash:
-                continue
-
-            files_to_index.append(rel_path)
-
-        return files_to_index
 
     def _index_file(
         self,
         repo_id: str,
         snapshot_id: str,
         rel_path: str,
+        content: str,
     ) -> Dict:
         """Index a single file within a transaction.
 
         Deletes any existing units for this path+snapshot, then re-inserts.
         Returns stats dict.
         """
-        full_path = os.path.join(self.repo_path, rel_path)
-
-        # Read content (snapshot-aware)
-        content = self.git_tracker.get_file_content_by_snapshot_type(
-            rel_path, "WORKING_TREE"
-        )
-        if content is None:
-            return {"units": 0, "symbols": 0, "imports": 0, "calls": 0}
-
         language = self.extractor.get_language(rel_path)
         if language is None:
             # Unsupported language - index as file-level unit only
@@ -294,34 +222,8 @@ class IndexingCoordinator:
 
         return stats
 
-    def _detect_deleted_files(
-        self, snapshot_id: str, tracked_files: List[str]
-    ) -> List[str]:
-        """Detect files that were indexed but no longer exist in the working tree."""
-        indexed_paths = self.db._execute(
-            """
-            SELECT DISTINCT path FROM code_units
-            WHERE snapshot_id = ? AND unit_type = 'file'
-            """,
-            (snapshot_id,),
-        ).fetchall()
-
-        indexed_set = {row[0] for row in indexed_paths}
-        tracked_set = set(tracked_files)
-
-        deleted = list(indexed_set - tracked_set)
-
-        # Delete code units for deleted files
-        for path in deleted:
-            self.db.delete_code_units_by_path_and_snapshot(snapshot_id, path)
-
-        return deleted
-
     def incremental_reindex(self) -> Dict:
-        """Run an incremental reindex (skip unchanged files).
-
-        This is the default indexing mode.
-        """
+        """Index the current state into a new, complete historical snapshot."""
         snapshot_type = "WORKING_TREE" if self.git_tracker.is_dirty() else "HEAD"
         return self.index_repository(snapshot_type=snapshot_type, force_full=False)
 

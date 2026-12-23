@@ -1,99 +1,86 @@
-"""Model service: manages LLM provider selection and status.
+"""Model service: delegates live configuration, factory creation, and probing to crag."""
 
-Exposes available chat/embedding providers and the currently active model to
-the presentation layers.
-"""
+from typing import Any, Dict, List, Mapping, Optional
 
-from typing import Any, Dict, List, Optional
-
-from crag.config import (
-    CHAT_BASE_URL,
-    CHAT_MODEL,
-    CHAT_PROVIDER,
-    ENABLE_EXTERNAL_PROVIDER,
-    EMBEDDING_MODEL_ID,
-    EMBEDDING_PROVIDER,
-)
 from crag.llm.providers import (
     ChatModel,
     EmbeddingModel,
     create_chat_model,
     create_embedding_model,
+    test_chat_connection,
 )
+from crag.provider_config import ConfigService
 
 
 class ModelService:
-    """Model provider selection and status."""
+    """Model provider selection and status backed by ``crag.provider_config``."""
 
-    def __init__(self) -> None:
+    def __init__(self, config_service: Optional[ConfigService] = None) -> None:
+        self._config_service = config_service or ConfigService()
         self._chat_model: Optional[ChatModel] = None
         self._embedding_model: Optional[EmbeddingModel] = None
 
+    def current_config(self) -> Dict[str, Any]:
+        return self._config_service.load()
+
     @property
     def chat_provider(self) -> str:
-        return CHAT_PROVIDER
+        return self.current_config()["chat_provider"]
 
     @property
     def chat_model(self) -> Optional[str]:
-        return CHAT_MODEL
+        return self.current_config()["chat_model"] or None
 
     @property
     def chat_base_url(self) -> Optional[str]:
-        return CHAT_BASE_URL
+        return self.current_config()["chat_base_url"] or None
 
     @property
     def embedding_provider(self) -> str:
-        return EMBEDDING_PROVIDER
+        return self.current_config()["embedding_provider"]
 
     @property
     def embedding_model(self) -> Optional[str]:
-        return EMBEDDING_MODEL_ID
+        return self.current_config()["embedding_model"] or None
 
     @property
     def external_provider_enabled(self) -> bool:
-        return ENABLE_EXTERNAL_PROVIDER
+        return bool(self.current_config()["external_provider_enabled"])
 
     def get_chat_model(self) -> Optional[ChatModel]:
-        """Lazily create and cache the chat model."""
         if self._chat_model is None:
-            self._chat_model = create_chat_model(
-                provider=CHAT_PROVIDER,
-                model=CHAT_MODEL,
-                base_url=CHAT_BASE_URL,
-            )
+            self._chat_model = create_chat_model(config=self.current_config())
         return self._chat_model
 
     def get_embedding_model(self) -> Optional[EmbeddingModel]:
-        """Lazily create and cache the embedding model."""
         if self._embedding_model is None:
-            self._embedding_model = create_embedding_model(
-                provider=EMBEDDING_PROVIDER,
-                model_id=EMBEDDING_MODEL_ID,
-            )
+            self._embedding_model = create_embedding_model(config=self.current_config())
         return self._embedding_model
 
     def list_providers(self) -> List[Dict[str, Any]]:
-        """List available providers with their status."""
-        providers: List[Dict[str, Any]] = [
+        cfg = self.current_config()
+        chat = cfg["chat_provider"]
+        embed = cfg["embedding_provider"]
+        return [
             {
                 "name": "ollama",
                 "type": "chat + embeddings",
                 "external": False,
-                "active_chat": CHAT_PROVIDER == "ollama",
-                "active_embedding": EMBEDDING_PROVIDER == "ollama",
+                "active_chat": chat == "ollama",
+                "active_embedding": embed == "ollama",
             },
             {
                 "name": "openai-compat",
                 "type": "chat + embeddings",
                 "external": True,
-                "active_chat": CHAT_PROVIDER == "openai-compat",
-                "active_embedding": EMBEDDING_PROVIDER == "openai-compat",
+                "active_chat": chat == "openai-compat",
+                "active_embedding": embed == "openai-compat",
             },
             {
                 "name": "qwen-local",
                 "type": "chat",
                 "external": False,
-                "active_chat": CHAT_PROVIDER == "qwen-local",
+                "active_chat": chat == "qwen-local",
                 "active_embedding": False,
             },
             {
@@ -101,37 +88,37 @@ class ModelService:
                 "type": "embeddings",
                 "external": False,
                 "active_chat": False,
-                "active_embedding": EMBEDDING_PROVIDER == "sentence-transformers",
+                "active_embedding": embed == "sentence-transformers",
             },
         ]
-        return providers
 
     def switch_provider(
         self,
         provider: str,
         model: Optional[str] = None,
         base_url: Optional[str] = None,
-    ) -> None:
-        """Switch the active chat provider (clears cached instance)."""
+        *,
+        persist: bool = True,
+    ) -> Dict[str, Any]:
+        """Switch and optionally persist the active chat provider preferences."""
+        saved = self._config_service.load_saved()
+        saved["chat_provider"] = provider
+        if model is not None:
+            saved["chat_model"] = model
+        if base_url is not None:
+            saved["chat_base_url"] = base_url
+        resolved = self._config_service.resolve(saved)
+        # Validate opt-in policy before persisting.
         self._chat_model = create_chat_model(
-            provider=provider, model=model, base_url=base_url
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            config=resolved,
         )
+        if persist:
+            self._config_service.save(saved)
+        return resolved
 
-    def test_connection(self, provider: str) -> bool:
-        """Best-effort connectivity check for a provider (non-blocking hint)."""
-        try:
-            if provider == "ollama":
-                self.get_chat_model()
-                return True
-            if provider == "openai-compat":
-                self.get_chat_model()
-                return True
-            if provider == "qwen-local":
-                self.get_chat_model()
-                return True
-            if provider == "sentence-transformers":
-                self.get_embedding_model()
-                return True
-        except Exception:
-            return False
-        return False
+    def test_connection(self, provider: str, values: Optional[Mapping[str, Any]] = None) -> bool:
+        """Delegate bounded connection probing to the adapter seam."""
+        return test_chat_connection(provider, config=values or self.current_config())

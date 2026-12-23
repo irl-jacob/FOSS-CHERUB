@@ -54,6 +54,9 @@ class HistoricalRetriever(Retriever):
 
         Returns current code units from historically related files.
         """
+        snapshot_id = self.db.resolve_snapshot_id(repository_id, kwargs.get("snapshot_id"))
+        if not snapshot_id:
+            return []
         # Extract file paths from query text
         file_paths = self._extract_file_paths(query_text)
         if not file_paths:
@@ -69,17 +72,7 @@ class HistoricalRetriever(Retriever):
                 continue
             seen_paths.add(file_path)
 
-            # Get current code units for this file
-            units = self.db.get_code_units_by_path(
-                snapshot_id="",  # Will be filtered below
-                path=file_path,
-            )
-            # Note: get_code_units_by_path requires snapshot_id; we need
-            # to query differently for historical context.
-            # For CRAG-2, we return units from the latest snapshot.
-            latest_units = self._get_latest_units_for_file(
-                repository_id, file_path
-            )
+            latest_units = self._get_units_for_file(snapshot_id, file_path)
 
             for unit in latest_units[:5]:  # Bound per file
                 candidates.append(
@@ -114,24 +107,9 @@ class HistoricalRetriever(Retriever):
         files = [f for f in result.stdout.splitlines() if f.strip()]
         return list(dict.fromkeys(files))[:limit]
 
-    def _get_latest_units_for_file(
-        self, repository_id: str, path: str
-    ) -> List[CodeUnit]:
-        """Get the latest code units for a file from the most recent snapshot."""
-        # Get the most recent snapshot for this repository
-        snap = self.db.get_latest_snapshot(repository_id)
-        if snap is None:
-            return []
-
-        rows = self.db._execute(
-            """
-            SELECT * FROM code_units
-            WHERE snapshot_id = ? AND path = ?
-            ORDER BY start_line
-            LIMIT 20
-            """,
-            (snap["id"], path),
-        ).fetchall()
+    def _get_units_for_file(self, snapshot_id: str, path: str) -> List[CodeUnit]:
+        """Git history selects related paths; evidence uses the captured snapshot."""
+        rows = self.db.get_code_units_by_path(snapshot_id, path, limit=20)
 
         units: List[CodeUnit] = []
         for row in rows:

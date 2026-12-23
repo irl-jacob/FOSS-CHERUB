@@ -1,33 +1,42 @@
 # crag/llm/openai_compat.py - OpenAI-compatible provider adapter
 #
 # Supports hosted OpenAI, local vLLM, and any OpenAI-compatible endpoint.
-# External provider opt-in required (ENABLE_EXTERNAL_PROVIDER=true).
+# External provider opt-in is enforced in crag.llm.providers.
 
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 import requests
 
 from crag.llm.providers import ChatModel, EmbeddingModel
+from crag.provider_config import get_openai_api_key
+
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_OPENAI_CHAT_MODEL = "gpt-3.5-turbo"
+DEFAULT_OPENAI_EMBED_MODEL = "text-embedding-3-small"
+
+
+def _auth_headers(api_key: str) -> Dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
 
 
 class OpenAICompatChatModel(ChatModel):
     """OpenAI-compatible chat model adapter."""
 
-    def __init__(self, model: Optional[str] = None, base_url: Optional[str] = None):
-        self.model = model or "gpt-3.5-turbo"
-        self.base_url = base_url or "https://api.openai.com/v1"
-        self.api_key = None  # Set via environment or kwargs
+    def __init__(
+        self,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ):
+        self.model = model or DEFAULT_OPENAI_CHAT_MODEL
+        self.base_url = (base_url or DEFAULT_OPENAI_BASE_URL).rstrip("/")
+        self.api_key = api_key if api_key is not None else get_openai_api_key()
 
-    async def complete(
-        self, messages: List[Dict[str, str]], **kwargs
-    ) -> str:
+    async def complete(self, messages: List[Dict[str, str]], **kwargs) -> str:
         """Generate a chat completion via OpenAI-compatible endpoint."""
-        import json
-
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-
         payload = {
             "model": self.model,
             "messages": messages,
@@ -38,7 +47,7 @@ class OpenAICompatChatModel(ChatModel):
 
         resp = requests.post(
             f"{self.base_url}/chat/completions",
-            headers=headers,
+            headers=_auth_headers(self.api_key),
             json=payload,
             timeout=kwargs.get("timeout", 120),
         )
@@ -46,35 +55,45 @@ class OpenAICompatChatModel(ChatModel):
         data = resp.json()
         return data["choices"][0]["message"]["content"]
 
+    def probe(self, timeout: int = 10) -> bool:
+        """Send a minimal bounded chat request to verify reachability."""
+        resp = requests.post(
+            f"{self.base_url}/chat/completions",
+            headers=_auth_headers(self.api_key),
+            json={
+                "model": self.model,
+                "messages": [{"role": "user", "content": "Reply OK"}],
+                "max_tokens": 2,
+            },
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        return True
+
     def max_tokens(self) -> int:
-        """Return max context window. Depends on model; default 4096."""
         return 4096
 
 
 class OpenAICompatEmbeddingModel(EmbeddingModel):
     """OpenAI-compatible embedding model adapter."""
 
-    def __init__(self, model_id: Optional[str] = None):
-        # model_id format: "openai-compat:name:revision"
-        parts = (model_id or "openai-compat:text-embedding-3-small:latest").split(":")
-        self.model = parts[1] if len(parts) > 1 else "text-embedding-3-small"
-        self.base_url = "https://api.openai.com/v1"
-        self.api_key = None
+    def __init__(
+        self,
+        model_id: Optional[str] = None,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ):
+        parts = (model_id or f"openai-compat:{DEFAULT_OPENAI_EMBED_MODEL}:latest").split(":")
+        self.model = parts[1] if len(parts) > 1 else DEFAULT_OPENAI_EMBED_MODEL
+        self.base_url = (base_url or DEFAULT_OPENAI_BASE_URL).rstrip("/")
+        self.api_key = api_key if api_key is not None else get_openai_api_key()
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         """Embed texts via OpenAI-compatible endpoint."""
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-
-        payload = {
-            "model": self.model,
-            "input": texts,
-        }
         resp = requests.post(
             f"{self.base_url}/embeddings",
-            headers=headers,
-            json=payload,
+            headers=_auth_headers(self.api_key),
+            json={"model": self.model, "input": texts},
             timeout=60,
         )
         resp.raise_for_status()
@@ -82,11 +101,16 @@ class OpenAICompatEmbeddingModel(EmbeddingModel):
         return [item["embedding"] for item in data["data"]]
 
     def dimensions(self) -> int:
-        """Return embedding dimensionality."""
-        return 1536  # text-embedding-3-small default
+        return 1536
 
     def model_id(self) -> str:
         return f"openai-compat:{self.model}:latest"
 
 
-__all__ = ["OpenAICompatChatModel", "OpenAICompatEmbeddingModel"]
+__all__ = [
+    "DEFAULT_OPENAI_BASE_URL",
+    "DEFAULT_OPENAI_CHAT_MODEL",
+    "DEFAULT_OPENAI_EMBED_MODEL",
+    "OpenAICompatChatModel",
+    "OpenAICompatEmbeddingModel",
+]

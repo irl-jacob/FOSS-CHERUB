@@ -33,6 +33,24 @@ class CRAGDatabase(DatabaseAdapter):
             return existing["id"]
         return self.create_repository(root_path)
 
+    def resolve_snapshot_id(self, repository_id: str, snapshot_id: Optional[str] = None) -> str:
+        """Resolve latest once, or validate an explicitly captured retrieval scope."""
+        if snapshot_id == "":
+            return ""
+        snapshot = (self.get_latest_snapshot(repository_id) if snapshot_id is None
+                    else self.get_snapshot(snapshot_id))
+        if snapshot is None:
+            if snapshot_id is not None:
+                raise ValueError("Snapshot does not exist")
+            return ""
+        if snapshot["repository_id"] != repository_id:
+            raise ValueError("Snapshot belongs to another repository")
+        return snapshot["id"]
+
+    def set_snapshot_working_tree_sha(self, snapshot_id: str, digest: str) -> None:
+        """Record the hash of the bounded working-tree contents actually indexed."""
+        self._execute("UPDATE snapshots SET working_tree_sha = ? WHERE id = ?", (digest, snapshot_id))
+
     def create_head_snapshot(
         self, repository_id: str, head_commit: Optional[str] = None
     ) -> str:
@@ -116,17 +134,149 @@ class CRAGDatabase(DatabaseAdapter):
         return cur.rowcount if hasattr(cur, "rowcount") else 0
 
     def get_code_units_by_path(
-        self, snapshot_id: str, path: str
+        self, snapshot_id: str, path: str, limit: Optional[int] = None
     ) -> List[Dict[str, Any]]:
-        """Get all code units for a file path within a snapshot."""
+        """Get code units for a file path within a snapshot."""
+        if limit is not None:
+            cur = self._execute(
+                """
+                SELECT * FROM code_units
+                WHERE snapshot_id = ? AND path = ?
+                ORDER BY start_line
+                LIMIT ?
+                """,
+                (snapshot_id, path, limit),
+            )
+        else:
+            cur = self._execute(
+                """
+                SELECT * FROM code_units
+                WHERE snapshot_id = ? AND path = ?
+                ORDER BY start_line
+                """,
+                (snapshot_id, path),
+            )
+        return self._fetchall(cur)
+
+    def get_file_anchor_units(self, snapshot_id: str, path: str) -> List[Dict[str, Any]]:
+        """Get the file-level anchor unit for a path within a snapshot."""
         cur = self._execute(
             """
             SELECT * FROM code_units
-            WHERE snapshot_id = ? AND path = ?
-            ORDER BY start_line
+            WHERE snapshot_id = ? AND path = ? AND unit_type = 'file'
+            LIMIT 1
             """,
             (snapshot_id, path),
         )
+        return self._fetchall(cur)
+
+    def get_indexed_file_hashes(self, snapshot_id: str) -> Dict[str, str]:
+        """Return ``{path: file_hash}`` for file-level units in a snapshot."""
+        cur = self._execute(
+            """
+            SELECT path, file_hash FROM code_units
+            WHERE snapshot_id = ? AND unit_type = 'file'
+            """,
+            (snapshot_id,),
+        )
+        return {row["path"]: row["file_hash"] for row in self._fetchall(cur)}
+
+    def get_indexed_file_paths(self, snapshot_id: str) -> set[str]:
+        """Return distinct file paths with file-level units in a snapshot."""
+        cur = self._execute(
+            """
+            SELECT DISTINCT path FROM code_units
+            WHERE snapshot_id = ? AND unit_type = 'file'
+            """,
+            (snapshot_id,),
+        )
+        return {row["path"] for row in self._fetchall(cur)}
+
+    def get_units_by_symbol_name(
+        self, repository_id: str, symbol_name: str, snapshot_id: str
+    ) -> List[Dict[str, Any]]:
+        """Return code units defining ``symbol_name`` in a repository."""
+        cur = self._execute(
+            """
+            SELECT cu.* FROM code_units cu
+            JOIN symbols s ON s.code_unit_id = cu.id
+            WHERE cu.repository_id = ? AND cu.snapshot_id = ?
+              AND s.repository_id = cu.repository_id AND s.symbol_name = ?
+            """,
+            (repository_id, snapshot_id, symbol_name),
+        )
+        return self._fetchall(cur)
+
+    def get_call_neighbor_units(
+        self, repository_id: str, unit_id: int, snapshot_id: str
+    ) -> List[Dict[str, Any]]:
+        """Return 1-hop caller and callee code units for ``unit_id``."""
+        origin = self.get_code_unit(unit_id)
+        if not origin or origin["repository_id"] != repository_id or origin["snapshot_id"] != snapshot_id:
+            return []
+        caller_rows = self._fetchall(
+            self._execute(
+                """
+                SELECT cu.* FROM code_units cu
+                JOIN calls c ON c.callee_unit_id = cu.id
+                WHERE c.repository_id = ? AND c.caller_unit_id = ?
+                  AND cu.repository_id = ? AND cu.snapshot_id = ?
+                """,
+                (repository_id, unit_id, repository_id, snapshot_id),
+            )
+        )
+        callee_rows = self._fetchall(
+            self._execute(
+                """
+                SELECT cu.* FROM code_units cu
+                JOIN calls c ON c.caller_unit_id = cu.id
+                WHERE c.repository_id = ? AND c.callee_unit_id = ?
+                  AND cu.repository_id = ? AND cu.snapshot_id = ?
+                """,
+                (repository_id, unit_id, repository_id, snapshot_id),
+            )
+        )
+        return caller_rows + callee_rows
+
+    def get_findings_for_repository(self, repository_id: str) -> List[Dict[str, Any]]:
+        """Return persisted scanner findings for a repository, newest first."""
+        return self._fetchall(
+            self._execute(
+                "SELECT * FROM findings WHERE repository_id = ? ORDER BY created_at DESC",
+                (repository_id,),
+            )
+        )
+
+    def get_index_counts(self, repository_id: str) -> Dict[str, int]:
+        """Return distinct indexed file count and total code unit count."""
+        row = self._fetchone(
+            self._execute(
+                "SELECT COUNT(DISTINCT path) AS files, COUNT(*) AS units FROM code_units WHERE repository_id = ?",
+                (repository_id,),
+            )
+        )
+        return {"files": int(row["files"] or 0), "units": int(row["units"] or 0)} if row else {"files": 0, "units": 0}
+
+    def list_retrieval_eval_logs(
+        self, repository_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Load retrieval evaluation logs, optionally filtered by repository."""
+        if repository_id:
+            cur = self._execute(
+                """
+                SELECT * FROM retrieval_eval_logs
+                WHERE repository_id = ?
+                ORDER BY created_at DESC
+                """,
+                (repository_id,),
+            )
+        else:
+            cur = self._execute(
+                """
+                SELECT * FROM retrieval_eval_logs
+                ORDER BY created_at DESC
+                """
+            )
         return self._fetchall(cur)
 
     # ------------------------------------------------------------------
@@ -217,8 +367,6 @@ class CRAGDatabase(DatabaseAdapter):
         is_default: int = 0,
     ) -> None:
         """Insert an embedding model if it doesn't already exist."""
-        existing = self.get_default_embedding_model()
-        # Check by id
         cur = self._execute(
             "SELECT id FROM embedding_models WHERE id = ?", (model_id,)
         )
@@ -255,16 +403,52 @@ class CRAGDatabase(DatabaseAdapter):
         )
 
     def get_all_embeddings_for_model(
-        self, embedding_model_id: str, limit: int = 10000
+        self, embedding_model_id: str, repository_id: str, snapshot_id: str, limit: int = 10000
     ) -> List[Dict[str, Any]]:
         """Get all embeddings for a model (for exhaustive cosine search)."""
         return self.get_embeddings_by_model(
-            embedding_model_id=embedding_model_id, limit=limit
+            embedding_model_id=embedding_model_id, repository_id=repository_id,
+            snapshot_id=snapshot_id, limit=limit
         )
 
     # ------------------------------------------------------------------
     # FTS5 operations
     # ------------------------------------------------------------------
+    def ensure_fts_triggers(self) -> None:
+        """Create FTS5 sync triggers if they do not already exist."""
+        self._execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS code_fts_ai AFTER INSERT ON code_units BEGIN
+                INSERT INTO code_fts(rowid, content, path, unit_type, name, qualified_name)
+                VALUES (new.id, new.content, new.path, new.unit_type, new.name, new.qualified_name);
+            END;
+            """
+        )
+        self._execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS code_fts_ad AFTER DELETE ON code_units BEGIN
+                INSERT INTO code_fts(code_fts, rowid, content, path, unit_type, name, qualified_name)
+                VALUES ('delete', old.id, old.content, old.path, old.unit_type, old.name, old.qualified_name);
+            END;
+            """
+        )
+        self._execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS code_fts_au AFTER UPDATE ON code_units BEGIN
+                INSERT INTO code_fts(code_fts, rowid, content, path, unit_type, name, qualified_name)
+                VALUES ('delete', old.id, old.content, old.path, old.unit_type, old.name, old.qualified_name);
+                INSERT INTO code_fts(rowid, content, path, unit_type, name, qualified_name)
+                VALUES (new.id, new.content, new.path, new.unit_type, new.name, new.qualified_name);
+            END;
+            """
+        )
+
+    def count_code_units(self) -> int:
+        return int(self._execute("SELECT COUNT(*) FROM code_units").fetchone()[0])
+
+    def count_fts_rows(self) -> int:
+        return int(self._execute("SELECT COUNT(*) FROM code_fts").fetchone()[0])
+
     def rebuild_fts(self) -> int:
         """Rebuild the FTS5 external-content table from code_units.
 
@@ -280,7 +464,7 @@ class CRAGDatabase(DatabaseAdapter):
         return cur.rowcount if hasattr(cur, "rowcount") else -1
 
     def fts_search(
-        self, query: str, limit: int = 50
+        self, query: str, repository_id: str, snapshot_id: str, limit: int = 50
     ) -> List[Dict[str, Any]]:
         """Lexical search using FTS5 BM25. Returns code unit rows with rank."""
         cur = self._execute(
@@ -288,11 +472,11 @@ class CRAGDatabase(DatabaseAdapter):
             SELECT cu.*, bm25(code_fts) AS rank
             FROM code_fts
             JOIN code_units cu ON cu.id = code_fts.rowid
-            WHERE code_fts MATCH ?
-            ORDER BY rank
+            WHERE code_fts MATCH ? AND cu.repository_id = ? AND cu.snapshot_id = ?
+            ORDER BY rank, cu.id
             LIMIT ?
             """,
-            (query, limit),
+            (query, repository_id, snapshot_id, limit),
         )
         return self._fetchall(cur)
 

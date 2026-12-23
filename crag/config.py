@@ -3,7 +3,7 @@
 # All configuration is env-var driven. No hardcoded secrets.
 
 import os
-from typing import List
+from typing import List, Optional
 
 
 def _get_bool(name: str, default: bool = False) -> bool:
@@ -108,11 +108,6 @@ CHAT_BASE_URL: Optional[str] = os.getenv("FOSS_CHERUB_CHAT_BASE_URL")
 LOG_LEVEL: str = os.getenv("FOSS_CHERUB_LOG_LEVEL", "INFO")
 TELEMETRY_ENABLED: bool = _get_bool("FOSS_CHERUB_TELEMETRY_ENABLED", True)
 
-
-# ------------------------------------------------------------------
-# Placeholder type for optional imports
-# ------------------------------------------------------------------
-from typing import Optional  # noqa: E402
 
 __all__ = [
     "AUTHORIZED_ROOTS",

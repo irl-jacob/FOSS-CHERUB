@@ -1,0 +1,36 @@
+Screen { background: $background; color: $foreground; }
+#brand { height: 2; padding: 0 2; color: $primary; text-style: bold; background: $surface; }
+#repo-status { height: 2; padding: 0 2; color: $text-muted; }
+#workspace { height: 1fr; }
+#navigation { width: 22; padding: 1; background: $surface; border-right: solid $panel; }
+.nav-button { width: 100%; margin-bottom: 1; border: none; text-align: left; background: $surface; }
+.nav-button.selected { background: $panel; color: $primary; text-style: bold; }
+#primary { width: 2fr; min-width: 35; padding: 0 1; }
+#pages { height: 1fr; }
+#pages > VerticalScroll, #pages > Vertical { padding: 1; }
+.page-title { text-style: bold; color: $primary; margin-bottom: 1; height: 2; }
+.muted { color: $text-muted; margin-bottom: 1; height: auto; }
+#inspector { width: 1fr; min-width: 30; padding: 1; background: $surface; border-left: solid $panel; }
+#source { height: 2fr; min-height: 6; border: round $panel; }
+#source-label { height: auto; margin: 1 0; color: $text-muted; }
+#evidence-details { height: 1fr; }
+#task-input { height: 9; border: round $panel; margin: 1 0; }
+Input, Select { margin-bottom: 1; }
+Input:focus, TextArea:focus { border: round $primary; }
+.actions { height: 3; margin: 1 0; }
+.actions Button { margin-right: 1; min-width: 10; }
+.filters { height: 4; }
+#severity { width: 20; margin-right: 1; }
+DataTable { height: 1fr; margin: 1 0; }
+#task-status { height: 1; color: $primary; }
+#activity { height: 4; color: $text-muted; border-left: solid $panel; padding-left: 1; }
+#command-input { margin: 1 0 0 0; }
+#result { height: auto; }
+#settings Input, #settings Select { width: 100%; }
+Button { border: round $panel; }
+Button:focus { text-style: bold; border: round $primary; }
+
+#replacement { height: 12; border: round $panel; margin: 1 0; }
+#correction-diff { height: auto; }
+
+#inference-controls Label { width: 1fr; content-align: left middle; }

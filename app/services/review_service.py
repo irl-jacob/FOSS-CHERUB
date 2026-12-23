@@ -5,6 +5,8 @@ instantiates the scanner, CRAG pipeline, or database adapter directly.
 """
 
 import json
+from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from crag.db import CRAGDatabase
@@ -34,11 +36,16 @@ class ReviewService:
         repository_path: str,
         diff_text: str,
         changed_files: List[str],
+        *,
+        instructions: str = "",
+        enable_inference: bool = True,
     ) -> ReviewResult:
         result = self.pipeline.review_diff(
             repository_id=repository_id,
             diff_text=diff_text,
             changed_files=changed_files,
+            instructions=instructions,
+            enable_inference=enable_inference,
         )
         return self._build_review_result(
             repository_id=repository_id,
@@ -55,10 +62,15 @@ class ReviewService:
         repository_id: str,
         repository_path: str,
         finding: Dict[str, Any],
+        *,
+        instructions: str = "",
+        enable_inference: bool = True,
     ) -> ReviewResult:
         result = self.pipeline.review_finding(
             repository_id=repository_id,
             finding=finding,
+            instructions=instructions,
+            enable_inference=enable_inference,
         )
         return self._build_review_result(
             repository_id=repository_id,
@@ -72,6 +84,9 @@ class ReviewService:
         repo_path: str,
         diff_text: str,
         changed_files: List[str],
+        *,
+        instructions: str = "",
+        enable_inference: bool = True,
     ) -> ReviewResult:
         """Review changed code by repository path (convenience wrapper)."""
         repository_id = self.db.get_or_create_repository(repo_path)
@@ -80,12 +95,17 @@ class ReviewService:
             repository_path=repo_path,
             diff_text=diff_text,
             changed_files=changed_files,
+            instructions=instructions,
+            enable_inference=enable_inference,
         )
 
     def review_finding_by_path(
         self,
         repo_path: str,
         finding: Dict[str, Any],
+        *,
+        instructions: str = "",
+        enable_inference: bool = True,
     ) -> ReviewResult:
         """Review a finding by repository path (convenience wrapper)."""
         repository_id = self.db.get_or_create_repository(repo_path)
@@ -93,6 +113,8 @@ class ReviewService:
             repository_id=repository_id,
             repository_path=repo_path,
             finding=finding,
+            instructions=instructions,
+            enable_inference=enable_inference,
         )
 
     # ------------------------------------------------------------------
@@ -103,19 +125,31 @@ class ReviewService:
 
         Returns the review id.
         """
-        review_id = self.db.create_review(
-            repository_id=review.repository_id,
-            repository_path=review.repository_path,
-            workflow=review.workflow,
-            status="completed",
-            title=None,
-            verdict=review.llm_review.verdict,
-            confidence=review.llm_review.confidence,
-            evidence_citations=review.evidence_citations,
-            verification_status="unverified",
-            completed_at=review.created_at,
-        )
-        review.review_id = review_id
+        review.llm_review.is_supported_by_evidence = False
+        review.llm_review.verification_status = "unverified"
+        review_id_before, created_at_before = review.review_id, review.created_at
+        try:
+            with self.db.transaction():
+                review_id = review.review_id or self.db.create_review(
+                    repository_id=review.repository_id,
+                    repository_path=review.repository_path,
+                    workflow=review.workflow,
+                    status="running",
+                )
+                review.review_id = review_id
+                review.created_at = review.created_at or datetime.now(timezone.utc).isoformat()
+                self.db.update_review(
+                    review_id, status="completed", verdict=review.llm_review.verdict,
+                    confidence=review.llm_review.confidence,
+                    llm_reasoning=review.llm_review.reasoning,
+                    llm_conclusion=review.llm_review.conclusion,
+                    evidence_citations=review.evidence_citations,
+                    verification_status="unverified", completed_at=review.created_at,
+                    result_payload=json.dumps(asdict(review)),
+                )
+        except BaseException:
+            review.review_id, review.created_at = review_id_before, created_at_before
+            raise
         return review_id
 
     def get_review(self, review_id: str) -> Optional[ReviewResult]:
@@ -147,9 +181,9 @@ class ReviewService:
             CodeUnitResult(
                 id=c.get("unit_id"),
                 repository_id=c.get("repository_id", repository_id),
-                snapshot_id="",
+                snapshot_id=c.get("snapshot_id", ""),
                 path=c.get("path", ""),
-                language="",
+                language=c.get("language", ""),
                 unit_type=c.get("unit_type", ""),
                 name=c.get("name"),
                 qualified_name=c.get("qualified_name"),
@@ -157,6 +191,8 @@ class ReviewService:
                 start_line=c.get("start_line", 0),
                 end_line=c.get("end_line", 0),
                 content=c.get("source_evidence", {}).get("content", ""),
+                content_hash=c.get("source_evidence", {}).get("content_hash", ""),
+                file_hash=c.get("file_hash", ""),
                 selection_reasons=c.get("selection_reasons", []),
                 source_path=c.get("source_path", ""),
                 score_lexical=c.get("retrieval_scores", {}).get("lexical", 0.0),
@@ -174,8 +210,8 @@ class ReviewService:
             confidence=llm.get("confidence", 0.0),
             reasoning=llm.get("reasoning", ""),
             evidence_citations=llm.get("evidence_citations", []),
-            conclusion=llm.get("conclusion", ""),
-            is_supported_by_evidence=llm.get("is_supported_by_evidence", False),
+            conclusion=llm.get("conclusion") or llm.get("llm_conclusion") or "",
+            is_supported_by_evidence=False,
         )
 
         return ReviewResult(
@@ -196,6 +232,26 @@ class ReviewService:
 
     @staticmethod
     def _row_to_review_result(row: Dict[str, Any]) -> ReviewResult:
+        payload = row.get("result_payload")
+        if isinstance(payload, str) and payload:
+            data = json.loads(payload)
+            data["context"] = [CodeUnitResult(**item) for item in data.get("context", [])]
+            data["llm_review"] = LLMReviewResult(**data.get("llm_review", {}))
+            review = ReviewResult(**data)
+            snapshots = {c.snapshot_id for c in review.context}
+            scope = review.evaluation.get("snapshot_id")
+            if not scope and len(snapshots) == 1:
+                scope = next(iter(snapshots))
+            safe_context = [c for c in review.context if c.repository_id == review.repository_id
+                            and scope and c.snapshot_id == scope]
+            if len(safe_context) != len(review.context):
+                review.context = safe_context
+                review.evidence_citations = [
+                    f"{c.repository_id}:{c.path}:{c.start_line}-{c.end_line}" for c in safe_context
+                ]
+                review.evaluation["provenance_complete"] = False
+                review.evaluation.setdefault("retrieval_errors", {})["history"] = "UnverifiableEvidence"
+            return review
         evidence_citations = row.get("evidence_citations") or []
         if isinstance(evidence_citations, str):
             try:
@@ -219,8 +275,7 @@ class ReviewService:
                 reasoning=row.get("llm_reasoning", ""),
                 evidence_citations=evidence_citations,
                 conclusion=row.get("llm_conclusion", ""),
-                is_supported_by_evidence=row.get("verification_status")
-                == "verified",
+                is_supported_by_evidence=False,
             ),
             evidence_citations=evidence_citations,
             evaluation={},

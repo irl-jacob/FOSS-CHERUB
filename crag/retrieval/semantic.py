@@ -41,6 +41,12 @@ class SemanticRetriever(Retriever):
             repository_id: Repository to search within
             top_k: Maximum number of candidates to return
         """
+        if not kwargs.get("enable_inference", True):
+            return []
+
+        snapshot_id = self.db.resolve_snapshot_id(repository_id, kwargs.get("snapshot_id"))
+        if not snapshot_id:
+            return []
         # Get the default embedding model
         model = self.db.get_default_embedding_model()
         if model is None:
@@ -51,6 +57,7 @@ class SemanticRetriever(Retriever):
         # Get all embeddings for this model
         rows = self.db.get_all_embeddings_for_model(
             embedding_model_id=embedding_model_id,
+            repository_id=repository_id, snapshot_id=snapshot_id,
             limit=100000,
         )
         if not rows:
@@ -59,7 +66,7 @@ class SemanticRetriever(Retriever):
         # Build query embedding
         query_embedding = self._embed_query(query_text)
         if query_embedding is None:
-            return []
+            raise ValueError("Query embedding is unavailable")
 
         # Exhaustive cosine similarity over ALL embeddings (NumPy)
         embeddings = []

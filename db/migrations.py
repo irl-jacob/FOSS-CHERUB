@@ -250,6 +250,8 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC);
         """,
     ),
+    (3, "Complete review payloads", "ALTER TABLE reviews ADD COLUMN result_payload TEXT;"),
+    (4, "Explicit CVE association", "ALTER TABLE findings ADD COLUMN cve_id TEXT;"),
 ]
 
 

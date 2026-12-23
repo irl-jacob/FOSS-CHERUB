@@ -9,59 +9,25 @@ Textual TUI instead.
 """
 
 import sys
-from typing import Any, Optional
 
 import typer
-from rich.console import Console
 
+from app.cli.output import authorize_or_exit
+from app.services.model_service import ModelService
 from app.services.review_service import ReviewService
 from app.services.scan_service import ScanService
-from app.services.index_service import IndexService
-from app.services.history_service import HistoryService
-from app.services.model_service import ModelService
 from crag.db import CRAGDatabase
 from crag.pipeline import CRAGPipeline, _build_default_retrievers
-from crag.security import is_authorized_root, validate_path
-from crag.config import AUTHORIZED_ROOTS, MODEL_PATH
 
 app = typer.Typer(
-    help="FOSS-CHERUB — AI-powered code review platform",
+    help="FOSS-CHERUB — Local Python security and optional LLM diff reviewer",
     no_args_is_help=True,
 )
-console = Console()
-
-
-def _is_piped() -> bool:
-    """Return True if stdout is not connected to a TTY."""
-    return not sys.stdout.isatty()
-
-
-def _render_json(data: Any) -> None:
-    import json as _json
-
-    console.print(_json.dumps(data, indent=2, default=str))
-
-
-def _render_text(text: str) -> None:
-    console.print(text)
 
 
 def _build_review_service(repo_path: str) -> ReviewService:
-    """Build a ReviewService for a repository path (shared by CLI commands).
-
-    Neither presentation layer instantiates the scanner, CRAG pipeline, or
-    database adapter directly — they go through this service.
-    """
-    if not is_authorized_root(repo_path):
-        console.print(f"[red]Repository path not authorized: {repo_path}[/red]")
-        console.print(f"Authorized roots: {AUTHORIZED_ROOTS}")
-        raise typer.Exit(1)
-
-    ok, canon_path = validate_path(repo_path)
-    if not ok:
-        console.print(f"[red]Path validation failed: {canon_path}[/red]")
-        raise typer.Exit(1)
-
+    """Build a ReviewService for an authorized repository path."""
+    canon_path = authorize_or_exit(repo_path)
     db = CRAGDatabase()
     pipeline = CRAGPipeline(
         db=db,
@@ -73,14 +39,6 @@ def _build_review_service(repo_path: str) -> ReviewService:
 
 def _build_scan_service(model_path: str) -> ScanService:
     return ScanService(model_path=model_path)
-
-
-def _build_index_service(db: CRAGDatabase) -> IndexService:
-    return IndexService(db)
-
-
-def _build_history_service(db: CRAGDatabase) -> HistoryService:
-    return HistoryService(db)
 
 
 def _build_model_service() -> ModelService:
@@ -109,16 +67,18 @@ app.add_typer(export_app, name="export")
 app.add_typer(calibrate_app, name="calibrate")
 
 
+@app.command()
+def tui(repo_path: str = typer.Argument(".", help="Repository directory")) -> None:
+    """Open the interactive terminal workspace."""
+    from app.tui.app import main as tui_main
+    tui_main(repo_path)
+
+
 def main() -> None:
-    """Entry point for the CLI.
-
-    When invoked with no arguments in an interactive terminal, launches the
-    Textual TUI. Otherwise, runs the Typer CLI with subcommands.
-    """
+    """Entry point for the CLI."""
     if len(sys.argv) == 1 and sys.stdout.isatty():
-        from app.tui.app import FossCherubApp
-
-        FossCherubApp().run()
+        from app.tui.app import main as tui_main
+        tui_main(".")
         return
     app()
 

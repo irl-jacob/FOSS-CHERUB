@@ -4,9 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "foss-cherub"
-version = "2.0.0"
-description = "AI-powered code review platform with CRAG, AST analysis, and security scanning"
+version = "1.0.0"
+description = "Local Python security and optional LLM diff reviewer for CLI, TUI, and GitHub Actions"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
     { name = "FOSS-CHERUB Contributors" },
@@ -19,7 +20,6 @@ keywords = [
     "taint-analysis",
     "crag",
     "rag",
-    "semgrep",
     "tree-sitter",
     "qwen",
     "llm",
@@ -27,12 +27,23 @@ keywords = [
     "textual",
 ]
 dependencies = [
-    "typer>=0.12.0",
-    "rich>=13.0.0",
-    "textual>=0.79.0",
+    "typer>=0.12.0,<1",
+    "rich>=13.0.0,<16",
+    "pydantic>=2.5,<3",
+    "requests>=2.31,<3",
+    "numpy>=1.26,<3",
+    "pandas>=2.2,<4",
+    "GitPython>=3.1.40,<4",
+    "tree-sitter>=0.25,<0.26",
+    "tree-sitter-python>=0.25,<0.26",
+    "tree-sitter-javascript>=0.25,<0.26",
+    "tree-sitter-java>=0.23,<0.24",
+    "tree-sitter-c>=0.24,<0.25",
+    "tree-sitter-cpp>=0.23,<0.24",
+    "textual>=8.2,<9",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Security Professionals",
     "License :: OSI Approved :: MIT License",
@@ -81,15 +92,14 @@ foss-cherub = "app.cli.main:main"
 foss-cherub-tui = "app.tui.app:main"
 
 [tool.setuptools.packages.find]
-include = ["crag*", "cli*", "app*", "scanner*", "db*"]
+include = ["crag*", "app*", "scanner*", "db*"]
 exclude = ["legacy*", "tests*", "data_processing*", "archive*"]
 
 [tool.setuptools.package-data]
 "crag" = ["*.py"]
 "scanner" = ["*.py"]
 "db" = ["*.py"]
-"cli" = ["*.py"]
-"app" = ["*.py"]
+"app" = ["*.py", "tui/*.tcss"]
 
 [tool.ruff]
 line-length = 100

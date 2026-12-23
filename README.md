@@ -1,176 +1,66 @@
-<h1 align="center">FOSS-CHERUB</h1>
+# FOSS-CHERUB
 
-<p align="center">
-  <strong>Local-first AI-powered code review and vulnerability scanner with AST analysis and Corrective RAG</strong>
-</p>
+A local Python security and optional LLM diff reviewer for developers and GitHub Actions.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/python-3.10+-blue?style=flat-square&logo=python" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/database-SQLite-003B57?style=flat-square&logo=sqlite" alt="SQLite">
-  <img src="https://img.shields.io/badge/frontend-Next.js%2016-black?style=flat-square&logo=next.js" alt="Next.js">
-</p>
+## Quickstart
 
----
+Requires Git and Python 3.10 or newer. From this repository:
 
-## Product Vision
-
-FOSS-CHERUB is a local-first security scanning and code review platform designed to run on a developer workstation without mandatory cloud services, databases, or microservices. It combines static analysis (Semgrep + multi-language tree-sitter AST & taint tracking) with a Corrective Retrieval-Augmented Generation (CRAG) pipeline and configurable local or hosted LLMs.
-
----
-
-## Architecture (Local-First)
-
-- **Zero-config SQLite persistence** (`db/adapter.py`, `db/migrations.py`, `schema.sql`): Stores repositories, snapshots, scans, findings, AST code units, symbols, import/call edges, embeddings, FTS5 full-text index, and retrieval evaluation logs in a single local SQLite file (`foss_cherub.db` by default). Automatic schema backups and transactional migrations run on connection.
-- **Static & Taint Scanner** (`scanner/foss_scanner.py`): Combines Semgrep rules, tree-sitter AST parsing and multi-language taint tracking (Python, JavaScript/TypeScript, Java, C, C++), and optional local Qwen2.5-Coder inference.
-- **CRAG Subsystem** (`crag/`):
-  - **AST-aware indexing** (`crag/indexing/`): Git-aware incremental indexing, tree-sitter unit/symbol/call/import extraction, and SQLite FTS5 sync.
-  - **Hybrid retrieval & RRF fusion** (`crag/retrieval/`): Lexical (FTS5), semantic (embeddings), structural (call/import graph), and historical (git) retrieval paths combined via Reciprocal Rank Fusion.
-  - **Evaluation, correction & refinement** (`crag/evaluation/`, `crag/refinement/`, `crag/pipeline.py`): Evaluates retrieval quality (`CORRECT` / `AMBIGUOUS` / `INCORRECT`), runs bounded corrective rounds, refines context within token budgets, and composes grounded LLM reviews (`crag/review.py`).
-- **CLI** (`cli/__main__.py`): Entrypoint `foss-cherub` (`python -m cli`) for `index`, `scan`, `review-diff`, `review-finding`, `config`, and `calibrate`.
-- **Web Dashboard** (`backend/api.py` + `foss-cherub-ui/`): FastAPI backend on `127.0.0.1:8082` and Next.js 16 / React 19 UI on `http://localhost:3002`.
-
----
-
-## Installation & Setup
-
-### Prerequisites
-
-- Python `3.10+`
-- Node.js `18+` & `npm` (for the web UI)
-- Optional: `semgrep` CLI, `ollama` (for local LLM inference)
-
-### Backend & CLI Setup
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Core dependencies
-pip install -r requirements.txt
-pip install -e .
-
-# Optional LLM inference extras (install only what you need):
-pip install -e ".[ollama]"      # Ollama client
-pip install -e ".[openai]"      # OpenAI-compatible client
-pip install -e ".[local-llm]"   # transformers + torch (Qwen2.5-Coder)
-pip install -e ".[dev]"         # pytest, ruff, black, mypy
+```sh
+uv tool install .
+foss-cherub review range --base HEAD~1 --head HEAD --output terminal --no-llm
+mkdir -p .github/workflows && cp examples/workflows/foss-cherub.yml .github/workflows/foss-cherub.yml
 ```
 
-### Frontend Setup
+Run the second command from the Git repository you want to review. The third command copies the example into the current repository. For another repository, copy the [workflow example](examples/workflows/foss-cherub.yml) there instead. It installs the reviewer from the planned `v1.0.0` tag and requires that tag to exist before it can run. Alternatively install with `pipx install .`.
 
-```bash
-cd foss-cherub-ui
-npm ci
-npm run build   # verify production build
+## Review changes
+
+```sh
+foss-cherub review range --base origin/main --head HEAD --output json --no-llm
+foss-cherub review range --base origin/main --head HEAD --output markdown
+foss-cherub review range --base origin/main --head HEAD --fail-on high --no-llm
 ```
 
-### Quick Start (Web Dashboard)
+Review reads committed Git blobs, using the merge base to match the PR diff. JSON includes both resolved SHAs, the comparison SHA, changed files, coverage, findings, and notes outside changed lines. Markdown is suited to a PR summary. The command exits 0 after a completed review, including one with findings. Invalid revisions, Git errors, and runtime failures exit nonzero. An explicit `--fail-on high|medium|low` exits 2 when a finding meets the threshold.
 
-```bash
-bash start-all.sh
-# Frontend: http://localhost:3002
-# Backend:  http://127.0.0.1:8082 (Swagger docs at /docs)
+Start `foss-cherub` in an interactive terminal to use the Textual workspace. Enter `/range origin/main HEAD --no-llm` for the same review engine. The existing scan, index, diff review, history, and correction workflows are also available.
+
+## Optional inference
+
+CLI and TUI reviews disable inference by default, even when credentials are configured. Use `--llm` (or the TUI Experimental AI switch) to opt in; `/range BASE HEAD --llm` enables range inference in the TUI. `--no-llm` remains supported. For range inference, also set the following environment variables for an OpenAI-compatible service you control or trust:
+
+| Variable | Purpose |
+| --- | --- |
+| `FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER` | Must be `true` (or enabled in TUI Settings) before OpenAI-compatible inference is allowed |
+| `FOSS_CHERUB_CHAT_BASE_URL` | Endpoint, e.g. `http://localhost:11434/v1` |
+| `FOSS_CHERUB_CHAT_MODEL` | Model identifier |
+| `FOSS_CHERUB_OPENAI_API_KEY` | Credential (use a placeholder for a local endpoint that requires no authentication) |
+
+The equivalent `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` are also recognized. Inference sends changed lines and relevant indexed code units to the chosen endpoint. Provider failure, timeout, or invalid observations are reported in coverage and the native findings are still returned. Model observations are suggestions for human review.
+
+The example workflow uses `--no-llm`. For trusted branches, configure the endpoint/model as repository variables and the key as a GitHub Actions secret, then replace `--no-llm` with `--llm`. The workflow publishes one updatable summary for trusted same-repository PRs. Fork PRs and Dependabot PRs retain the report as a workflow artifact because their tokens can be read-only. Avoid granting a workflow running untrusted PR code access to write tokens or secrets.
+
+## Scope and status
+
+The v1.0.0 release candidate is a local/CI-only Python reviewer. It uses native AST rules for three weakness families (CWE-89, CWE-95, CWE-78), plus optional model observations about correctness and test gaps. Every item in the range findings list is anchored to an actual added or modified line. Broader native findings appear in notes. Unsupported or unparseable files are listed in coverage. No hosted GitHub App or stateful PR thread tracking is required.
+
+Evidence retrieval is scoped to one repository and one captured indexed snapshot. Reviews keep that snapshot identity through saved history and JSON/SARIF export. The TUI displays saved review evidence rather than substituting the current working-tree file. Older reviews whose evidence scope is missing or mixed show an explicit incomplete-evidence diagnostic instead of that context.
+
+All AI conclusions are **unverified suggestions**, including model confidence and apparent citations. A model cannot independently verify itself or clear a scanner finding. Unknown citations are discarded; retrieval errors appear in the review evaluation. The tested tiny models failed review-quality checks; this beta makes no claim of reliable AI vulnerability adjudication.
+
+Scanner rules are deliberately narrow and cannot establish the absence of vulnerabilities. CWE classifications describe weakness categories. FOSS-CHERUB does not assign CVE IDs.
+
+## Development
+
+```sh
+python -m pip install -e '.[dev]'
+python -m tests.benchmark.scanner_accuracy
+python -m unittest discover -s tests/unit
+python -m unittest discover -s tests/integration
+python -m unittest tests.test_migrations tests.test_foundation
 ```
 
----
+The final local beta scope and verification results are recorded in the [completion plan](docs/FINAL_BETA_PLAN.md).
 
-## CLI Usage
-
-```bash
-# Inspect active configuration
-python -m cli config
-
-# Index a repository into the local SQLite CRAG index
-python -m cli index /path/to/repo
-
-# Run static + model scan
-python -m cli scan /path/to/repo --model-path /path/to/model
-
-# Diff-driven code review (Workflow A)
-python -m cli review-diff /path/to/repo --diff-file changes.diff
-
-# Finding-driven investigation (Workflow B)
-python -m cli review-finding /path/to/repo --finding-json finding.json
-
-# Calibrate retrieval thresholds from evaluation logs
-python -m cli calibrate /path/to/repo
-```
-
----
-
-## Configuration & Model Providers
-
-All configuration is via environment variables (see `crag/config.py`):
-
-| Variable | Description | Default |
-| :--- | :--- | :--- |
-| `FOSS_CHERUB_DB_PATH` | SQLite database file path | `foss_cherub.db` |
-| `FOSS_CHERUB_AUTHORIZED_ROOTS` | Comma-separated allowed repo roots (empty = allow current paths) | `""` |
-| `FOSS_CHERUB_API_TOKEN` | Bearer token required for state-changing API requests | unset |
-| `FOSS_CHERUB_MODEL_PATH` | Local fine-tuned Qwen model directory for `FOSSCHERUBScanner` | `data_processing/merged_model` |
-| `FOSS_CHERUB_CHAT_PROVIDER` | CRAG chat provider (`ollama`, `openai`, `qwen`) | `ollama` |
-| `FOSS_CHERUB_CHAT_MODEL` | Chat model name | `qwen2.5-coder:7b` |
-| `FOSS_CHERUB_EMBEDDING_PROVIDER` | Embedding provider (`ollama`, `openai`, `sentence-transformers`) | `ollama` |
-| `FOSS_CHERUB_EMBEDDING_MODEL` | Embedding model name | `nomic-embed-text` |
-| `FOSS_CHERUB_OLLAMA_BASE_URL` | Local Ollama endpoint | `http://localhost:11434` |
-| `FOSS_CHERUB_OPENAI_BASE_URL` | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
-| `FOSS_CHERUB_OPENAI_API_KEY` | API key for OpenAI-compatible provider | unset |
-| `FOSS_CHERUB_WEB_SEARCH` | External web search fallback (`false` recommended) | `false` |
-
-### Offline Operation
-
-- **Database & FTS5**: Fully offline via local SQLite.
-- **Static & AST Analysis**: Fully offline via `tree-sitter` and `semgrep` (with local rules).
-- **LLM & Embeddings**: Fully offline when using `ollama` (with locally pulled models) or local `qwen` / `sentence-transformers`. External web search is disabled by default (`FOSS_CHERUB_WEB_SEARCH=false`).
-
----
-
-## CRAG Implementation Status
-
-| Component | Status | Notes |
-| :--- | :--- | :--- |
-| AST-aware indexing & FTS5 sync | Implemented | Requires `tree-sitter` grammars for AST extraction |
-| 4-path retrieval & RRF fusion | Implemented | Lexical, semantic (requires embeddings), structural, historical |
-| Retrieval evaluation & corrective loop | Implemented | Heuristic signals + bounded corrective rounds |
-| Context refinement & LLM review | Implemented | Token-budgeted refinement + secret redaction |
-| Threshold calibration | Implemented | Reads `retrieval_eval_logs` from SQLite |
-| End-to-end retrieval benchmarks | Partial | Fixture suite in `tests/fixtures/`; benchmark quality depends on installed embeddings/LLM |
-
----
-
-## Development & Testing
-
-```bash
-# Run unit & migration tests
-pytest
-
-# Run retrieval benchmark baselines (requires dependencies & fixtures)
-python -m tests.benchmark.baselines
-```
-
-### Repository Layout
-
-```text
-FOSS-CHERUB/
-├── backend/              # FastAPI server (port 8082)
-├── cli/                  # CLI entrypoint (`python -m cli` / `foss-cherub`)
-├── crag/                 # CRAG indexing, retrieval, evaluation, refinement, LLM, security
-├── db/                   # SQLite adapter & versioned migrations
-├── scanner/              # Semgrep + tree-sitter taint + Qwen scanner
-├── foss-cherub-ui/       # Next.js 16 + React 19 web dashboard (port 3002)
-├── data_processing/      # Research/training scripts (QLoRA fine-tuning, not part of runtime)
-├── archive/              # Retired PostgreSQL / NVD / CVE historical scripts
-├── tests/                # Unit tests and retrieval benchmark fixtures
-├── schema.sql            # Canonical SQLite schema reference
-├── pyproject.toml        # Package metadata & optional extras
-└── start-all.sh          # Local startup script (backend + frontend)
-```
-
----
-
-## Current Limitations
-
-- **Scanner model requirement**: `backend/api.py` starts cleanly without a local LLM, but `POST /api/scans` / `POST /api/scans/upload` require a local model directory at `FOSS_CHERUB_MODEL_PATH` (`data_processing/merged_model` by default) to run `FOSSCHERUBScanner`.
-- **In-memory scan job tracking**: `backend/api.py` currently tracks active scan job status in an in-memory `scans_db` dictionary; scan job status does not survive a backend restart.
-- **Optional dependencies**: Full AST extraction and static scanning require `tree-sitter` grammars and `semgrep` installed in the active environment.
-- **External provider guard**: `FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER` is exposed in configuration, but runtime enforcement in `crag/llm/providers.py` is not yet wired.
+See [LICENSE](LICENSE), [contribution guidelines](CONTRIBUTING.md), the [performance plan](docs/SCANNER_PERFORMANCE.md), and [private security reporting](SECURITY.md). Release tagging and publication remain pending.

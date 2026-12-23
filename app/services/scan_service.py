@@ -33,18 +33,19 @@ class ScanService:
     ) -> ScanResult:
         """Run the scanner over a repository path and persist findings."""
         model_path = model_path or self.model_path
-        scanner = FOSSCHERUBScanner(None, model_path)
+        scanner = self.scanner if model_path == self.model_path else FOSSCHERUBScanner(None, model_path)
 
         df = scanner.scan_path(repository_path)
 
         findings: List[FindingResult] = []
         if df is not None and not df.empty:
-            for _, row in df.iterrows():
+            for row in df.to_dict(orient="records"):
                 finding = FindingResult(
                     id=str(row.get("id", "")),
                     repository_id=repository_id,
-                    source=row.get("source", "semgrep"),
+                    source=row.get("source", scanner.last_scan_engine),
                     cwe_id=row.get("cwe_id"),
+                    cve_id=None,
                     severity=row.get("severity"),
                     file_path=row.get("file_path", ""),
                     line_number=int(row.get("line_number", 0) or 0),
@@ -73,4 +74,7 @@ class ScanService:
             status="completed",
             findings=findings,
             stats=stats,
+            engine=scanner.last_scan_engine if isinstance(scanner.last_scan_engine, str) else "unknown",
+            warnings=[scanner.last_scan_warning] if isinstance(scanner.last_scan_warning, str) and scanner.last_scan_warning else [],
+            coverage=scanner.scan_coverage,
         )

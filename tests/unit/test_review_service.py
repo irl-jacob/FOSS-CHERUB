@@ -22,6 +22,7 @@ class TestReviewService(unittest.TestCase):
 
     def setUp(self):
         self.db = MagicMock()
+        self.db.get_or_create_repository.return_value = "repo-1"
         self.pipeline = MagicMock()
         self.service = ReviewService(db=self.db, pipeline=self.pipeline)
 
@@ -93,7 +94,7 @@ class TestReviewService(unittest.TestCase):
         self.assertEqual(len(result.context), 1)
         self.assertEqual(result.context[0].path, "app.py")
         self.assertEqual(result.llm_review.verdict, "vulnerable")
-        self.assertTrue(result.llm_review.is_supported_by_evidence)
+        self.assertFalse(result.llm_review.is_supported_by_evidence)
 
         # Verify pipeline was called correctly
         self.pipeline.review_diff.assert_called_once()
@@ -182,10 +183,8 @@ class TestReviewService(unittest.TestCase):
         review_id = self.service.persist_review(review)
 
         self.assertEqual(review_id, "rev-999")
-        self.db.create_review.assert_called_once()
-        call_kwargs = self.db.create_review.call_args[1]
-        self.assertEqual(call_kwargs["repository_id"], "repo-1")
-        self.assertEqual(call_kwargs["workflow"], "diff")
+        self.db.update_review.assert_called_once()
+        call_kwargs = self.db.update_review.call_args[1]
         self.assertEqual(call_kwargs["verdict"], "vulnerable")
         self.assertEqual(call_kwargs["confidence"], 0.95)
         self.assertEqual(call_kwargs["evidence_citations"], ["app.py:10-20"])
@@ -278,3 +277,30 @@ class TestReviewService(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReviewGenerationLimit(unittest.TestCase):
+    def test_review_has_a_finite_output_budget(self):
+        from unittest.mock import AsyncMock
+        from crag.review import Reviewer
+        model = MagicMock()
+        model.complete = AsyncMock(return_value="VERDICT: uncertain\nREASONING: Needs more evidence")
+        Reviewer(MagicMock(), chat_model=model).review({}, [], "repository")
+        self.assertEqual(model.complete.await_args.kwargs["max_tokens"], 1500)
+
+    def test_invalid_live_model_verdict_is_uncertain(self):
+        from crag.review import Reviewer
+        result = Reviewer(MagicMock())._parse_response(
+            "VERDICT: vulnerable / false_positive / uncertain\n"
+            "CONFIDENCE: 0.75\nREASONING: Contradictory output\nSUPPORTED_BY_EVIDENCE: true"
+        )
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertEqual(result["confidence"], 0)
+        self.assertFalse(result["is_supported_by_evidence"])
+
+    def test_unstructured_live_response_reports_missing_reasoning(self):
+        from crag.review import Reviewer
+        result = Reviewer(MagicMock())._parse_response("I cannot provide the requested format.")
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertIn("reasoning", result["reasoning"].lower())
+        self.assertFalse(result["is_supported_by_evidence"])

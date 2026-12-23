@@ -1,101 +1,46 @@
-"""Findings command: list and filter security findings."""
-
-import json
-import sys
-from typing import Any, List, Optional
+"""Repository-scoped scanner findings, distinct from review history."""
 
 import typer
-from rich.console import Console
 from rich.table import Table
 
-from app.services.review_service import ReviewService
-from crag.db import CRAGDatabase
-from crag.security import is_authorized_root, validate_path
-from crag.config import AUTHORIZED_ROOTS
+from app.cli.output import console, emit_error, is_piped, render_json, render_sarif
+from app.services.result import FindingResult, ScanResult
+from app.services.workspace import Workspace
 
 findings_app = typer.Typer(help="List and filter security findings")
-console = Console()
-
-
-def _is_piped() -> bool:
-    return not sys.stdout.isatty()
-
-
-def _render_json(data: Any) -> None:
-    console.print(json.dumps(data, indent=2, default=str))
 
 
 @findings_app.command()
 def findings(
-    repo_path: str = typer.Argument(..., help="Path to repository"),
-    severity: Optional[str] = typer.Option(
-        None, "--severity", help="Filter by severity: CRITICAL, HIGH, MEDIUM, LOW"
-    ),
-    verdict: Optional[str] = typer.Option(
-        None,
-        "--verdict",
-        help="Filter by verdict: vulnerable, false_positive, uncertain, unverified",
-    ),
-    output: Optional[str] = typer.Option(None, "--output", help="Output format: json|sarif"),
-) -> None:
-    """List security findings for a repository."""
-    from crag.db import CRAGDatabase
-
-    if not is_authorized_root(repo_path):
-        console.print(f"[red]Repository path not authorized: {repo_path}[/red]")
-        console.print(f"Authorized roots: {AUTHORIZED_ROOTS}")
-        raise typer.Exit(1)
-
-    ok, canon_path = validate_path(repo_path)
-    if not ok:
-        console.print(f"[red]Path validation failed: {canon_path}[/red]")
-        raise typer.Exit(1)
-
-    db = CRAGDatabase()
-    repository_id = db.get_or_create_repository(canon_path)
-    service = ReviewService(db, None)  # pipeline not needed for listing
-
+    repo_path: str = typer.Argument(...),
+    severity: str = typer.Option(None, "--severity"),
+    verdict: str = typer.Option(None, "--verdict", help="Verification status filter"),
+    output: str = typer.Option(None, "--output", help="json|sarif"),
+):
+    """List persisted scanner findings for a repository."""
     try:
-        reviews = service.list_reviews(repository_id=repository_id)
-
-        findings_list = []
-        for r in reviews:
-            if severity and r.llm_review and r.llm_review.verdict != severity:
-                continue
-            if verdict and r.llm_review and r.llm_review.verdict != verdict:
-                continue
-            findings_list.append(
-                {
-                    "review_id": r.review_id,
-                    "workflow": r.workflow,
-                    "verdict": r.llm_review.verdict,
-                    "confidence": r.llm_review.confidence,
-                    "created_at": r.created_at,
-                    "evidence_citations": r.evidence_citations,
-                }
+        rows = Workspace(repo_path).read()["findings"]
+        rows = [
+            r for r in rows
+            if (not severity or (r.get("severity") or "").upper() == severity.upper())
+            and (not verdict or r.get("verification_status") == verdict)
+        ]
+        if output == "sarif":
+            fields = FindingResult.__dataclass_fields__
+            scan_result = ScanResult(
+                findings=[FindingResult(**{k: v for k, v in row.items() if k in fields}) for row in rows]
             )
-
-        if _is_piped() or output == "json":
-            _render_json({"findings": findings_list})
+            render_sarif(scan_result)
+        elif output == "json" or is_piped():
+            render_json({"findings": rows})
         else:
             table = Table(title="Security Findings")
-            table.add_column("Review ID", style="cyan")
-            table.add_column("Workflow")
-            table.add_column("Verdict", style="magenta")
-            table.add_column("Confidence", style="green")
-            table.add_column("Created", style="blue")
-            for f in findings_list:
-                table.add_row(
-                    f["review_id"],
-                    f["workflow"],
-                    f["verdict"] or "uncertain",
-                    f"{f['confidence']:.2f}" if f["confidence"] else "N/A",
-                    f["created_at"],
-                )
+            keys = ("severity", "file_path", "line_number", "cwe_id", "source", "verification_status")
+            for key in keys:
+                table.add_column(key.replace("_", " ").title())
+            for row in rows:
+                table.add_row(*(str(row.get(key) or "—") for key in keys))
             console.print(table)
-    except Exception as e:
-        import traceback
-
-        console.print(f"[red]Findings list failed: {e}[/red]")
-        console.print(traceback.format_exc())
-        raise typer.Exit(1)
+    except Exception as exc:
+        emit_error(str(exc), markup=False)
+        raise typer.Exit(1) from exc

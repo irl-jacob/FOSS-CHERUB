@@ -13,6 +13,8 @@
 
 from typing import Any, Dict, List
 
+from crag.schemas import RetrievalCandidate
+
 
 def compute_lexical_signal(candidates: List[RetrievalCandidate]) -> float:
     """Lexical relevance signal: max BM25 score from FTS5 results."""

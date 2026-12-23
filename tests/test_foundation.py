@@ -28,7 +28,7 @@ class TestFoundation(unittest.TestCase):
 
     def test_cli_imports_cleanly(self):
         try:
-            import cli.__main__ as cli_main
+            import app.cli.main as cli_main
         except ModuleNotFoundError as exc:
             self.skipTest(f"Runtime dependency not installed in active Python: {exc}")
 

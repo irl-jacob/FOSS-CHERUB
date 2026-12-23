@@ -1,33 +1,30 @@
 """Scan command: run vulnerability scanner over a repository."""
 
-import json
-import sys
-from typing import Any, List, Optional
+import traceback
+from typing import Any, Optional
 
 import typer
-from rich.console import Console
 
-from app.services.scan_service import ScanService
-from crag.db import CRAGDatabase
-from crag.security import is_authorized_root, validate_path
-from crag.config import AUTHORIZED_ROOTS
+from app.cli.output import (
+    authorize_or_exit,
+    console,
+    emit_error,
+    is_piped,
+    render_result_json,
+    render_sarif,
+)
 
 scan_app = typer.Typer(help="Run vulnerability scanner over a repository")
-console = Console()
-
-
-def _is_piped() -> bool:
-    return not sys.stdout.isatty()
-
-
-def _render_json(data: Any) -> None:
-    console.print(json.dumps(data, indent=2, default=str))
 
 
 def _render_scan_tty(result: Any) -> None:
     console.print(f"[bold]Scan {result.scan_id}[/bold]")
     console.print(f"Repository: {result.repository_id}")
     console.print(f"Status: {result.status}")
+    console.print(f"Engine: {result.engine}")
+    console.print(f"Coverage: {result.coverage}")
+    for warning in result.warnings:
+        console.print(f"[yellow]Warning: {warning}[/yellow]")
     console.print("")
     console.print("[bold cyan]Findings[/bold cyan]")
     stats = result.stats
@@ -53,60 +50,18 @@ def scan(
     output: Optional[str] = typer.Option(None, "--output", help="Output format: json|sarif"),
 ) -> None:
     """Scan a repository for vulnerabilities."""
-    from crag.db import CRAGDatabase
-    from crag.security import is_authorized_root, validate_path
-    from crag.config import AUTHORIZED_ROOTS, MODEL_PATH
-
-    if not is_authorized_root(repo_path):
-        console.print(f"[red]Repository path not authorized: {repo_path}[/red]")
-        console.print(f"Authorized roots: {AUTHORIZED_ROOTS}")
-        raise typer.Exit(1)
-
-    ok, canon_path = validate_path(repo_path)
-    if not ok:
-        console.print(f"[red]Path validation failed: {canon_path}[/red]")
-        raise typer.Exit(1)
-
-    db = CRAGDatabase()
-    service = ScanService(model_path=model_path or MODEL_PATH)
-
+    canon_path = authorize_or_exit(repo_path, must_exist_dir=True)
     try:
-        result = service.scan_path(
-            repository_id=db.get_or_create_repository(canon_path),
-            repository_path=canon_path,
-            model_path=model_path,
-        )
+        from app.services.workspace import Task, Workspace
+        result = Workspace(canon_path).run(Task("scan"), {"model_path": model_path})
 
-        if _is_piped() or output == "json":
-            _render_json(
-                {
-                    "scan_id": result.scan_id,
-                    "repository_id": result.repository_id,
-                    "status": result.status,
-                    "stats": result.stats,
-                    "findings": [
-                        {
-                            "id": f.id,
-                            "source": f.source,
-                            "cwe_id": f.cwe_id,
-                            "severity": f.severity,
-                            "file_path": f.file_path,
-                            "line_number": f.line_number,
-                            "code_snippet": f.code_snippet,
-                            "taint_flow": f.taint_flow,
-                            "primary_language": f.primary_language,
-                            "retrieval_state": f.retrieval_state,
-                            "verification_status": f.verification_status,
-                        }
-                        for f in result.findings
-                    ],
-                }
-            )
+        if output == "sarif":
+            render_sarif(result)
+        elif is_piped() or output == "json":
+            render_result_json(result)
         else:
             _render_scan_tty(result)
-    except Exception as e:
-        import traceback
-
-        console.print(f"[red]Scan failed: {e}[/red]")
-        console.print(traceback.format_exc())
+    except Exception as exc:
+        emit_error(f"[red]Scan failed: {exc}[/red]")
+        emit_error(traceback.format_exc(), markup=False)
         raise typer.Exit(1)

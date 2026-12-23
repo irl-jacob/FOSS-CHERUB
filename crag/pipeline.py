@@ -17,8 +17,8 @@
 from typing import Any, Dict, List, Optional
 
 from crag.config import (
-    ENABLE_EXTERNAL_PROVIDER,
     FINAL_CONTEXT_CHUNKS,
+    FUSION_TOP_K,
     HISTORICAL_TOP_K,
     LEXICAL_TOP_K,
     MAX_CORRECTIVE_ROUNDS,
@@ -42,7 +42,7 @@ from crag.retrieval.lexical import LexicalRetriever
 from crag.retrieval.queries import QueryBuilder
 from crag.retrieval.semantic import SemanticRetriever
 from crag.retrieval.structural import StructuralRetriever
-from crag.security import is_authorized_root, redact_snippet, validate_path, sanitize_for_telemetry
+from crag.security import redact_snippet, sanitize_for_telemetry
 from crag.schemas import CodeUnit, FindingContext, RetrievalCandidate
 from crag.indexing.coordinator import IndexingCoordinator
 from crag.refinement.context_refiner import ContextRefiner
@@ -96,11 +96,10 @@ class CRAGPipeline:
         # Apply calibrated thresholds if calibration logs exist and calibration is enabled
         if calibrate:
             from crag.evaluation.calibration import calibrate_thresholds
-            calibrated = calibrate_thresholds(db, repository_id=repo_path)
-            if calibrated:
-                self._calibrated_thresholds = calibrated
-            else:
-                self._calibrated_thresholds = None
+            repo_record = db.get_repository_by_path(repo_path)
+            repo_id = repo_record["id"] if repo_record else repo_path
+            calibrated = calibrate_thresholds(db, repository_id=repo_id)
+            self._calibrated_thresholds = calibrated or None
         else:
             self._calibrated_thresholds = None
 
@@ -120,6 +119,139 @@ class CRAGPipeline:
             force_full=force_full,
         )
 
+    def _run_review_flow(
+        self,
+        *,
+        workflow: str,
+        repository_id: str,
+        snapshot_id: str,
+        query_text: str,
+        anchor_units: List[CodeUnit],
+        review_finding_payload: Dict[str, Any],
+        extra_fields: Dict[str, Any],
+        instructions: str = "",
+        enable_inference: bool = True,
+    ) -> Dict[str, Any]:
+        """Shared retrieve → fuse → evaluate → correct → refine → review flow."""
+        self._retrieval_call_count = 0
+        self._retrieval_errors = {}
+        path_candidates = self._run_independent_retrieval(
+            query_text=query_text,
+            repository_id=repository_id,
+            snapshot_id=snapshot_id,
+            enable_inference=enable_inference,
+        )
+        for source_path in path_candidates:
+            path_candidates[source_path] = deduplicate_candidates(
+                path_candidates[source_path]
+            )
+        fused = fuse_candidates(
+            path_candidates=path_candidates,
+            top_k=FUSION_TOP_K,
+            anchor_units=anchor_units,
+        )
+        fused = rerank_with_structural_boost(fused)
+        evaluation = self._evaluate_retrieval(
+            query_text=query_text,
+            path_candidates=path_candidates,
+            fused=fused,
+            query_type=workflow,
+            repository_id=repository_id,
+        )
+        correction_rounds = 0
+        while (
+            evaluation.state in ("AMBIGUOUS", "INCORRECT")
+            and correction_rounds < MAX_CORRECTIVE_ROUNDS
+            and self._retrieval_call_count < MAX_RETRIEVAL_CALLS
+        ):
+            path_candidates = self._run_corrective_retrieval(
+                query_text=query_text,
+                path_candidates=path_candidates,
+                evaluation=evaluation,
+                repository_id=repository_id,
+                round_num=correction_rounds,
+                snapshot_id=snapshot_id,
+                enable_inference=enable_inference,
+            )
+            for source_path in path_candidates:
+                path_candidates[source_path] = deduplicate_candidates(
+                    path_candidates[source_path]
+                )
+            fused = fuse_candidates(
+                path_candidates=path_candidates,
+                top_k=FUSION_TOP_K,
+                anchor_units=anchor_units,
+            )
+            fused = rerank_with_structural_boost(fused)
+            evaluation = self._evaluate_retrieval(
+                query_text=query_text,
+                path_candidates=path_candidates,
+                fused=fused,
+                query_type=workflow,
+                repository_id=repository_id,
+            )
+            correction_rounds += 1
+
+        context = self._refine_context(
+            candidates=fused,
+            evaluation=evaluation,
+            token_budget=TOKEN_BUDGET,
+        )
+        if any(c.get("repository_id") != repository_id or c.get("snapshot_id") != snapshot_id
+               for c in context):
+            raise ValueError("Refined evidence is outside the review snapshot")
+        self._log_telemetry(
+            repository_id=repository_id,
+            query_type=workflow,
+            query_text=query_text,
+            evaluation=evaluation,
+            correction_rounds=correction_rounds,
+        )
+
+        if enable_inference:
+            llm_review = self.reviewer.review(
+                finding=review_finding_payload,
+                context=context,
+                repository_id=repository_id,
+                instructions=instructions,
+            )
+        else:
+            llm_review = {
+                "verdict": "uncertain",
+                "confidence": 0.0,
+                "reasoning": "Inference disabled (--no-llm).",
+                "evidence_citations": [],
+                "is_supported_by_evidence": False,
+                "llm_conclusion": "",
+                "verification_status": "unverified",
+            }
+
+        llm_review["verification_status"] = "unverified"
+        llm_review["is_supported_by_evidence"] = False
+        return {
+            "workflow": workflow,
+            "repository_id": repository_id,
+            **extra_fields,
+            "retrieval_state": evaluation.state,
+            "retrieval_score": evaluation.confidence,
+            "correction_rounds": correction_rounds,
+            "context": context,
+            "llm_review": llm_review,
+            "evidence_citations": [
+                f"{c.get('repository_id', repository_id)}:{c['path']}:{c['start_line']}-{c['end_line']}"
+                for c in context
+            ],
+            "evaluation": {
+                "snapshot_id": snapshot_id,
+                "retrieval_errors": dict(self._retrieval_errors),
+                "state": evaluation.state,
+                "signals": evaluation.signals,
+                "coverage_ratio": evaluation.coverage_ratio,
+                "provenance_complete": evaluation.provenance_complete,
+                "path_agreement": evaluation.signals.get("path_agreement", 0.0),
+            },
+        }
+
     # ------------------------------------------------------------------
     # Workflow A: Diff-driven general code review
     # ------------------------------------------------------------------
@@ -128,134 +260,33 @@ class CRAGPipeline:
         repository_id: str,
         diff_text: str,
         changed_files: List[str],
+        *,
+        instructions: str = "",
+        enable_inference: bool = True,
     ) -> Dict:
-        """Review changed code via diff-driven retrieval.
-
-        Even when static analysis produces zero findings, CRAG retrieves
-        context around changed lines and passes it to the LLM reviewer.
-        """
-        # Build query from diff
+        """Review changed code via diff-driven retrieval."""
         query_terms = QueryBuilder.from_diff(diff_text)
         query_text = QueryBuilder.join_terms(query_terms)
-
-        # Build anchor units from changed files
-        anchor_units = self._build_anchor_units(repository_id, changed_files)
-
-        # Run independent retrieval paths (each returns its own candidate set)
-        path_candidates = self._run_independent_retrieval(
-            query_text=query_text,
+        snapshot_id = self.db.resolve_snapshot_id(repository_id)
+        anchor_units = self._build_anchor_units(repository_id, changed_files, snapshot_id)
+        return self._run_review_flow(
+            workflow="diff",
             repository_id=repository_id,
-        )
-
-        # Deduplicate within each path
-        for source_path in path_candidates:
-            path_candidates[source_path] = deduplicate_candidates(
-                path_candidates[source_path]
-            )
-
-        # Fuse with RRF (anchors appended after fusion)
-        fused = fuse_candidates(
-            path_candidates=path_candidates,
-            top_k=60,
+            snapshot_id=snapshot_id,
+            query_text=query_text,
             anchor_units=anchor_units,
-        )
-
-        # Lightweight structural rerank
-        fused = rerank_with_structural_boost(fused)
-
-        # Evaluate retrieval quality (path agreement is a signal, not strict correctness)
-        evaluation = self._evaluate_retrieval(
-            query_text=query_text,
-            path_candidates=path_candidates,
-            fused=fused,
-            query_type="diff",
-            repository_id=repository_id,
-        )
-
-        # Corrective retrieval if needed
-        correction_rounds = 0
-        while (
-            evaluation.state in ("AMBIGUOUS", "INCORRECT")
-            and correction_rounds < MAX_CORRECTIVE_ROUNDS
-            and self._retrieval_call_count < MAX_RETRIEVAL_CALLS
-        ):
-            path_candidates = self._run_corrective_retrieval(
-                query_text=query_text,
-                path_candidates=path_candidates,
-                evaluation=evaluation,
-                repository_id=repository_id,
-                round_num=correction_rounds,
-            )
-            for source_path in path_candidates:
-                path_candidates[source_path] = deduplicate_candidates(
-                    path_candidates[source_path]
-                )
-            fused = fuse_candidates(
-                path_candidates=path_candidates,
-                top_k=60,
-                anchor_units=anchor_units,
-            )
-            fused = rerank_with_structural_boost(fused)
-            evaluation = self._evaluate_retrieval(
-                query_text=query_text,
-                path_candidates=path_candidates,
-                fused=fused,
-                query_type="diff",
-                repository_id=repository_id,
-            )
-            correction_rounds += 1
-
-        # Refine context
-        context = self._refine_context(
-            candidates=fused,
-            evaluation=evaluation,
-            token_budget=TOKEN_BUDGET,
-        )
-
-        # Log telemetry (hashed query only)
-        self._log_telemetry(
-            repository_id=repository_id,
-            query_type="diff",
-            query_text=query_text,
-            evaluation=evaluation,
-            correction_rounds=correction_rounds,
-        )
-
-        # LLM review step
-        llm_review = self.reviewer.review(
-            finding={
+            review_finding_payload={
                 "cwe_id": "",
                 "message": query_terms,
-                "code_snippet": "",
+                "code_snippet": diff_text,
                 "taint_flow": "",
                 "file_path": "",
                 "source": "diff",
             },
-            context=context,
-            repository_id=repository_id,
+            extra_fields={"query_terms": query_terms},
+            instructions=instructions,
+            enable_inference=enable_inference,
         )
-
-        return {
-            "workflow": "diff",
-            "repository_id": repository_id,
-            "query_terms": query_terms,
-            "retrieval_state": evaluation.state,
-            "retrieval_score": evaluation.confidence,
-            "correction_rounds": correction_rounds,
-            "context": context,
-            "llm_review": llm_review,
-            "evidence_citations": [
-                f"{c.unit.repository_id}:{c.unit.path}:{c.unit.start_line}-{c.unit.end_line}"
-                for c in context
-            ],
-            "evaluation": {
-                "state": evaluation.state,
-                "signals": evaluation.signals,
-                "coverage_ratio": evaluation.coverage_ratio,
-                "provenance_complete": evaluation.provenance_complete,
-                "path_agreement": evaluation.signals.get("path_agreement", 0.0),
-            },
-        }
 
     # ------------------------------------------------------------------
     # Workflow B: Finding-driven investigation
@@ -264,18 +295,16 @@ class CRAGPipeline:
         self,
         repository_id: str,
         finding: Dict,
+        *,
+        instructions: str = "",
+        enable_inference: bool = True,
     ) -> Dict:
-        """Investigate a scanner finding via finding-driven retrieval.
-
-        The LLM receives the finding together with retrieved evidence
-        and determines whether the issue is genuinely actionable.
-        """
+        """Investigate a scanner finding via finding-driven retrieval."""
         cwe_id = finding.get("cwe_id", "")
         message = finding.get("message", "") or finding.get("vulnerability", "")
         code_snippet = finding.get("code_snippet", "") or ""
         taint_flow = finding.get("taint_flow", "")
 
-        # Build query from finding
         query_terms = QueryBuilder.from_finding(
             cwe_id=cwe_id,
             message=message,
@@ -283,134 +312,33 @@ class CRAGPipeline:
             taint_flow=taint_flow,
         )
         query_text = QueryBuilder.join_terms(query_terms)
-
-        # Build anchor units from the finding's file
-        anchor_units = self._build_anchor_units_from_finding(
-            repository_id, finding
-        )
-
-        # Redact secrets from snippet before any further processing
+        snapshot_id = self.db.resolve_snapshot_id(repository_id)
+        anchor_units = self._build_anchor_units_from_finding(repository_id, finding, snapshot_id)
         safe_snippet = redact_snippet(code_snippet)
-
-        # Run independent retrieval paths
-        path_candidates = self._run_independent_retrieval(
-            query_text=query_text,
+        return self._run_review_flow(
+            workflow="finding",
             repository_id=repository_id,
-        )
-
-        # Deduplicate within each path
-        for source_path in path_candidates:
-            path_candidates[source_path] = deduplicate_candidates(
-                path_candidates[source_path]
-            )
-
-        # Fuse with RRF (anchors appended after fusion)
-        fused = fuse_candidates(
-            path_candidates=path_candidates,
-            top_k=60,
+            snapshot_id=snapshot_id,
+            query_text=query_text,
             anchor_units=anchor_units,
-        )
-
-        # Lightweight structural rerank
-        fused = rerank_with_structural_boost(fused)
-
-        # Evaluate retrieval quality
-        evaluation = self._evaluate_retrieval(
-            query_text=query_text,
-            path_candidates=path_candidates,
-            fused=fused,
-            query_type="finding",
-            repository_id=repository_id,
-        )
-
-        # Corrective retrieval if needed
-        correction_rounds = 0
-        while (
-            evaluation.state in ("AMBIGUOUS", "INCORRECT")
-            and correction_rounds < MAX_CORRECTIVE_ROUNDS
-            and self._retrieval_call_count < MAX_RETRIEVAL_CALLS
-        ):
-            path_candidates = self._run_corrective_retrieval(
-                query_text=query_text,
-                path_candidates=path_candidates,
-                evaluation=evaluation,
-                repository_id=repository_id,
-                round_num=correction_rounds,
-            )
-            for source_path in path_candidates:
-                path_candidates[source_path] = deduplicate_candidates(
-                    path_candidates[source_path]
-                )
-            fused = fuse_candidates(
-                path_candidates=path_candidates,
-                top_k=60,
-                anchor_units=anchor_units,
-            )
-            fused = rerank_with_structural_boost(fused)
-            evaluation = self._evaluate_retrieval(
-                query_text=query_text,
-                path_candidates=path_candidates,
-                fused=fused,
-                query_type="finding",
-                repository_id=repository_id,
-            )
-            correction_rounds += 1
-
-        # Refine context
-        context = self._refine_context(
-            candidates=fused,
-            evaluation=evaluation,
-            token_budget=TOKEN_BUDGET,
-        )
-
-        # Log telemetry (hashed query only)
-        self._log_telemetry(
-            repository_id=repository_id,
-            query_type="finding",
-            query_text=query_text,
-            evaluation=evaluation,
-            correction_rounds=correction_rounds,
-        )
-
-        # LLM review step
-        llm_review = self.reviewer.review(
-            finding=finding,
-            context=context,
-            repository_id=repository_id,
-        )
-
-        return {
-            "workflow": "finding",
-            "repository_id": repository_id,
-            "finding": {
-                "cwe_id": cwe_id,
-                "message": message,
-                "code_snippet": safe_snippet,
-                "taint_flow": taint_flow,
+            review_finding_payload=finding,
+            extra_fields={
+                "finding": {
+                    "cwe_id": cwe_id,
+                    "message": message,
+                    "code_snippet": safe_snippet,
+                    "taint_flow": taint_flow,
+                }
             },
-            "retrieval_state": evaluation.state,
-            "retrieval_score": evaluation.confidence,
-            "correction_rounds": correction_rounds,
-            "context": context,
-            "llm_review": llm_review,
-            "evidence_citations": [
-                f"{c.unit.repository_id}:{c.unit.path}:{c.unit.start_line}-{c.unit.end_line}"
-                for c in context
-            ],
-            "evaluation": {
-                "state": evaluation.state,
-                "signals": evaluation.signals,
-                "coverage_ratio": evaluation.coverage_ratio,
-                "provenance_complete": evaluation.provenance_complete,
-                "path_agreement": evaluation.signals.get("path_agreement", 0.0),
-            },
-        }
+            instructions=instructions,
+            enable_inference=enable_inference,
+        )
 
     # ------------------------------------------------------------------
     # Internal: anchor units (changed-code seeds, appended after RRF)
     # ------------------------------------------------------------------
     def _build_anchor_units(
-        self, repository_id: str, changed_files: List[str]
+        self, repository_id: str, changed_files: List[str], snapshot_id: str
     ) -> List[CodeUnit]:
         """Build anchor units from changed files.
 
@@ -419,9 +347,7 @@ class CRAGPipeline:
         anchors: List[CodeUnit] = []
         seen_paths = set()
 
-        # Get latest snapshot for the repository
-        snap = self.db.get_latest_snapshot(repository_id)
-        if snap is None:
+        if not snapshot_id:
             return anchors
 
         for file_path in changed_files:
@@ -429,14 +355,7 @@ class CRAGPipeline:
                 continue
             seen_paths.add(file_path)
 
-            units = self.db._execute(
-                """
-                SELECT * FROM code_units
-                WHERE snapshot_id = ? AND path = ? AND unit_type = 'file'
-                LIMIT 1
-                """,
-                (snap["id"], file_path),
-            ).fetchall()
+            units = self.db.get_file_anchor_units(snapshot_id, file_path)
 
             for row in units:
                 anchors.append(
@@ -463,21 +382,29 @@ class CRAGPipeline:
         return anchors
 
     def _build_anchor_units_from_finding(
-        self, repository_id: str, finding: Dict
+        self, repository_id: str, finding: Dict, snapshot_id: str
     ) -> List[CodeUnit]:
         """Build anchor unit from a finding's file path."""
         file_path = finding.get("file_path", "")
         if not file_path:
             return []
-        return self._build_anchor_units(repository_id, [file_path])
+        return self._build_anchor_units(repository_id, [file_path], snapshot_id)
 
     # ------------------------------------------------------------------
     # Internal: independent retrieval (4 paths, each returns own candidates)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _validate_candidates(candidates, repository_id, snapshot_id):
+        if any(c.unit.repository_id != repository_id or c.unit.snapshot_id != snapshot_id
+               or not snapshot_id for c in candidates):
+            raise ValueError("Retrieved evidence is outside the review snapshot")
+
     def _run_independent_retrieval(
         self,
         query_text: str,
         repository_id: str,
+        snapshot_id: str,
+        enable_inference: bool = True,
     ) -> Dict[str, List[RetrievalCandidate]]:
         """Run all 4 independent retrieval paths.
 
@@ -487,6 +414,8 @@ class CRAGPipeline:
         path_candidates: Dict[str, List[RetrievalCandidate]] = {}
 
         for name, retriever in self.retrievers.items():
+            if self._retrieval_call_count >= MAX_RETRIEVAL_CALLS:
+                break
             self._retrieval_call_count += 1
             try:
                 top_k = {
@@ -500,10 +429,13 @@ class CRAGPipeline:
                     query_text=query_text,
                     repository_id=repository_id,
                     top_k=top_k,
+                    enable_inference=enable_inference,
+                    snapshot_id=snapshot_id,
                 )
+                self._validate_candidates(candidates, repository_id, snapshot_id)
                 path_candidates[retriever.source_path] = candidates
-            except Exception:
-                # Retriever failure is not fatal — other paths continue
+            except Exception as exc:
+                self._retrieval_errors[name] = type(exc).__name__
                 path_candidates[name] = []
                 continue
 
@@ -516,6 +448,8 @@ class CRAGPipeline:
         evaluation,
         repository_id: str,
         round_num: int,
+        snapshot_id: str,
+        enable_inference: bool = True,
     ) -> Dict[str, List[RetrievalCandidate]]:
         """Run corrective retrieval based on evaluation state.
 
@@ -535,6 +469,8 @@ class CRAGPipeline:
 
         additional: Dict[str, List[RetrievalCandidate]] = {}
         for name, retriever in self.retrievers.items():
+            if self._retrieval_call_count >= MAX_RETRIEVAL_CALLS:
+                break
             self._retrieval_call_count += 1
             try:
                 top_k = {
@@ -548,9 +484,13 @@ class CRAGPipeline:
                     query_text=expanded_query,
                     repository_id=repository_id,
                     top_k=top_k,
+                    enable_inference=enable_inference,
+                    snapshot_id=snapshot_id,
                 )
+                self._validate_candidates(more, repository_id, snapshot_id)
                 additional[retriever.source_path] = more
-            except Exception:
+            except Exception as exc:
+                self._retrieval_errors[name] = type(exc).__name__
                 additional[name] = []
                 continue
 

@@ -26,6 +26,8 @@ class CodeUnitResult:
     start_line: int = 0
     end_line: int = 0
     content: str = ""
+    content_hash: str = ""
+    file_hash: str = ""
     selection_reasons: List[str] = field(default_factory=list)
     source_path: str = ""
     score_lexical: float = 0.0
@@ -45,6 +47,12 @@ class LLMReviewResult:
     evidence_citations: List[str] = field(default_factory=list)
     conclusion: str = ""
     is_supported_by_evidence: bool = False
+    verification_status: str = "unverified"
+
+    def __post_init__(self):
+        # Model assertions cannot establish independent verification.
+        self.is_supported_by_evidence = False
+        self.verification_status = "unverified"
 
 
 @dataclass
@@ -79,6 +87,7 @@ class FindingResult:
     repository_id: str = ""
     source: str = ""
     cwe_id: Optional[str] = None
+    cve_id: Optional[str] = None
     severity: Optional[str] = None
     file_path: str = ""
     line_number: int = 0
@@ -101,6 +110,9 @@ class ScanResult:
     status: str = "running"
     findings: List[FindingResult] = field(default_factory=list)
     stats: Dict[str, int] = field(default_factory=dict)
+    engine: str = "unknown"
+    warnings: List[str] = field(default_factory=list)
+    coverage: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

@@ -45,7 +45,7 @@ class ContextRefiner:
         Returns list of context chunks, each with source evidence separated
         from any generated content.
         """
-        # Step 1: Deduplicate by content_hash
+        # Step 1: Deduplicate repeated evidence at the same source location
         deduped = self._deduplicate(candidates)
 
         # Step 2: Filter out chunks with no match_reasons
@@ -69,15 +69,16 @@ class ContextRefiner:
     def _deduplicate(
         self, candidates: List[RetrievalCandidate]
     ) -> List[RetrievalCandidate]:
-        """Remove duplicate content by content_hash.
+        """Remove repeated evidence without merging distinct source locations.
 
         Keeps the candidate with the highest RRF score, unions match_reasons.
         """
-        by_hash: Dict[str, RetrievalCandidate] = {}
+        by_hash: Dict[tuple, RetrievalCandidate] = {}
         for c in candidates:
-            key = c.unit.content_hash
+            key = (c.unit.repository_id, c.unit.snapshot_id, c.unit.path,
+                   c.unit.start_line, c.unit.end_line, c.unit.content_hash)
             if key not in by_hash:
-                by_hash[key] = c
+                by_hash[key] = c.model_copy(deep=True)
             else:
                 existing = by_hash[key]
                 if c.rank_rrf > existing.rank_rrf:
@@ -159,6 +160,9 @@ class ContextRefiner:
             context.append({
                 "unit_id": c.unit.id,
                 "repository_id": c.unit.repository_id,
+                "snapshot_id": c.unit.snapshot_id,
+                "language": c.unit.language,
+                "file_hash": c.unit.file_hash,
                 "path": c.unit.path,
                 "start_line": c.unit.start_line,
                 "end_line": c.unit.end_line,
@@ -193,7 +197,7 @@ class ContextRefiner:
     @staticmethod
     def _make_citation(unit: CodeUnit) -> str:
         """Create a unique citation for a code unit."""
-        return f"{unit.repository_id}:{unit.path}:{unit.start_line}-{unit.end_line}"
+        return f"{unit.repository_id}:{unit.snapshot_id}:{unit.path}:{unit.start_line}-{unit.end_line}"
 
     @staticmethod
     def estimate_tokens(text: str) -> int:

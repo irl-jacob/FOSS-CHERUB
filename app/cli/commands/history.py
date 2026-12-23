@@ -1,29 +1,13 @@
 """History command: list and show review sessions."""
 
-import json
-import sys
-from typing import Any, Optional
-
 import typer
-from rich.console import Console
 from rich.table import Table
 
+from app.cli.output import authorize_or_exit, console, emit_error, is_piped, render_json
 from app.services.review_service import ReviewService
-from app.services.history_service import HistoryService
 from crag.db import CRAGDatabase
-from crag.security import is_authorized_root, validate_path
-from crag.config import AUTHORIZED_ROOTS
 
 history_app = typer.Typer(help="List and show review sessions")
-console = Console()
-
-
-def _is_piped() -> bool:
-    return not sys.stdout.isatty()
-
-
-def _render_json(data: Any) -> None:
-    console.print(json.dumps(data, indent=2, default=str))
 
 
 @history_app.command()
@@ -32,24 +16,13 @@ def list(
     limit: int = typer.Option(50, "--limit", help="Maximum number of reviews"),
 ) -> None:
     """List review sessions for a repository."""
-    if not is_authorized_root(repo_path):
-        console.print(f"[red]Repository path not authorized: {repo_path}[/red]")
-        console.print(f"Authorized roots: {AUTHORIZED_ROOTS}")
-        raise typer.Exit(1)
+    canon_path = authorize_or_exit(repo_path)
+    with CRAGDatabase() as db:
+        repository_id = db.get_or_create_repository(canon_path)
+        reviews = ReviewService(db, None).list_reviews(repository_id=repository_id, limit=limit)
 
-    ok, canon_path = validate_path(repo_path)
-    if not ok:
-        console.print(f"[red]Path validation failed: {canon_path}[/red]")
-        raise typer.Exit(1)
-
-    db = CRAGDatabase()
-    service = HistoryService(db)
-
-    repository_id = db.get_or_create_repository(canon_path)
-    reviews = service.list_reviews(repository_id=repository_id, limit=limit)
-
-    if _is_piped():
-        _render_json(
+    if is_piped():
+        render_json(
             {
                 "repository_id": repository_id,
                 "reviews": [
@@ -58,6 +31,7 @@ def list(
                         "workflow": r.workflow,
                         "verdict": r.llm_review.verdict,
                         "confidence": r.llm_review.confidence,
+                        "verification_status": "unverified",
                         "created_at": r.created_at,
                     }
                     for r in reviews
@@ -69,7 +43,7 @@ def list(
         table = Table()
         table.add_column("Review ID", style="cyan")
         table.add_column("Workflow")
-        table.add_column("Verdict", style="magenta")
+        table.add_column("AI verdict (unverified)", style="magenta")
         table.add_column("Confidence", style="green")
         table.add_column("Created", style="blue")
         for r in reviews:
@@ -88,16 +62,14 @@ def show(
     review_id: str = typer.Argument(..., help="Review ID to show"),
 ) -> None:
     """Show details of a specific review."""
-    db = CRAGDatabase()
-    service = HistoryService(db)
-
-    review = service.get_review(review_id)
+    with CRAGDatabase() as db:
+        review = ReviewService(db, None).get_review(review_id)
     if not review:
-        console.print(f"[red]Review {review_id} not found[/red]")
+        emit_error(f"[red]Review {review_id} not found[/red]")
         raise typer.Exit(1)
 
-    if _is_piped():
-        _render_json(
+    if is_piped():
+        render_json(
             {
                 "review_id": review.review_id,
                 "repository_id": review.repository_id,
@@ -111,7 +83,8 @@ def show(
                     "reasoning": review.llm_review.reasoning,
                     "evidence_citations": review.llm_review.evidence_citations,
                     "conclusion": review.llm_review.conclusion,
-                    "is_supported_by_evidence": review.llm_review.is_supported_by_evidence,
+                    "is_supported_by_evidence": False,
+                    "verification_status": "unverified",
                 },
                 "evidence_citations": review.evidence_citations,
                 "evaluation": review.evaluation,
@@ -125,11 +98,11 @@ def show(
         console.print(f"Retrieval state: {review.retrieval_state}")
         console.print(f"Correction rounds: {review.correction_rounds}")
         console.print("")
-        console.print("[bold cyan]LLM Review[/bold cyan]")
+        console.print("[bold cyan]AI review · unverified[/bold cyan]")
         lr = review.llm_review
         console.print(f"Verdict: {lr.verdict}")
-        console.print(f"Confidence: {lr.confidence:.2f}")
+        console.print(f"Model confidence: {lr.confidence:.2f}")
         console.print(f"Reasoning: {lr.reasoning}")
         console.print(f"Evidence citations: {', '.join(lr.evidence_citations) if lr.evidence_citations else 'none'}")
-        console.print(f"Supported by evidence: {lr.is_supported_by_evidence}")
+        console.print("Verification: unverified (model suggestions require human review)")
         console.print(f"Conclusion: {lr.conclusion}")

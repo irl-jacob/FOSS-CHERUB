@@ -117,7 +117,7 @@ class TestDatabaseMigrations(unittest.TestCase):
 
         bad_migrations = list(MIGRATIONS) + [
             (
-                3,
+                len(MIGRATIONS) + 1,
                 "Failing migration",
                 """
                 CREATE TABLE should_not_persist (id INTEGER PRIMARY KEY);
