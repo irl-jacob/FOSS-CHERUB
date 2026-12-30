@@ -68,8 +68,33 @@ app.add_typer(calibrate_app, name="calibrate")
 
 
 @app.command()
-def tui(repo_path: str = typer.Argument(".", help="Repository directory")) -> None:
-    """Open the interactive terminal workspace."""
+def menu(repo_path: str = typer.Argument(".", help="Repository directory")) -> None:
+    """Open the interactive numbered menu (no flags needed)."""
+    from app.tui.launcher import run_menu
+    run_menu(repo_path)
+
+
+@app.command()
+def tui(
+    repo_path: str = typer.Argument(".", help="Repository directory"),
+    range_mode: bool = typer.Option(False, "--range", help="Open the 4-view PR / commit-range reviewer TUI"),
+    base: str = typer.Option("", "--base", help="Base ref/SHA for commit-range TUI"),
+    head: str = typer.Option("", "--head", help="Head ref/SHA for commit-range TUI"),
+    view: str = typer.Option("", "--view", help="Initial view: review | dashboard | fallback"),
+    llm: bool = typer.Option(False, "--llm/--no-llm", help="Enable optional LLM inference"),
+    fallback: bool = typer.Option(False, "--fallback", help="Open directly in deterministic fallback mode"),
+) -> None:
+    """Open the interactive terminal workspace (or v1.0.0 commit-range TUI with --range)."""
+    if range_mode or base or head or view or fallback:
+        from app.tui.range_app import main as range_tui_main
+        range_tui_main(
+            repo_path,
+            base=base or None,
+            head=head or None,
+            enable_inference=(llm and not fallback),
+            initial_view=("fallback" if fallback else (view or None)),
+        )
+        return
     from app.tui.app import main as tui_main
     tui_main(repo_path)
 

@@ -30,6 +30,7 @@ class RangeReviewTests(unittest.TestCase):
         with (self.repo/"new.py").open("a") as stream:
             stream.write("\ndef review(expression):\n    return eval(expression)\n")
         (self.repo/"other.js").write_text("const example = 1;\n")
+        (self.repo/"unsupported.rb").write_text("puts 'hi'\n")
         (self.repo/"broken.py").write_text("def (")
         self.git("add",".")
         self.git("commit","-qm","head")
@@ -51,8 +52,8 @@ class RangeReviewTests(unittest.TestCase):
     def test_offline_real_git_cli_and_changed_line_anchors(self):
         with patch("requests.sessions.Session.request",side_effect=AssertionError("network forbidden")):
             report = review_range(self.repo,self.base,self.head,False)
-        self.assertEqual(report.coverage.scanned,["new.py"])
-        self.assertEqual(set(report.coverage.skipped),{"broken.py","other.js"})
+        self.assertEqual(set(report.coverage.scanned),{"new.py","other.js"})
+        self.assertEqual(set(report.coverage.skipped),{"broken.py","unsupported.rb"})
         self.assertEqual(len(report.findings),1)
         finding = report.findings[0]
         self.assertEqual((finding.path,finding.rule,finding.origin),("new.py","CWE-95","scanner"))
@@ -69,6 +70,11 @@ class RangeReviewTests(unittest.TestCase):
         self.assertIn("### Coverage",markdown.stdout)
         self.assertIn("CWE-95",markdown.stdout)
         self.assertEqual(self.cli("--output","terminal").returncode,0)
+        sarif_cli = self.cli("--output","sarif")
+        self.assertEqual(sarif_cli.returncode,0,sarif_cli.stderr)
+        sarif_doc = json.loads(sarif_cli.stdout)
+        self.assertEqual(sarif_doc["version"],"2.1.0")
+        self.assertTrue(sarif_doc["runs"][0]["tool"]["driver"]["rules"])
         self.assertEqual(self.cli("--head","no-such-revision","--output","json").returncode,1)
 
     def test_model_missing_key_and_provider_failure(self):
@@ -80,7 +86,8 @@ class RangeReviewTests(unittest.TestCase):
             report=review_range(self.repo,self.base,self.head)
         self.assertEqual(len(report.findings),1)
         self.assertIn("new.py",report.coverage.inference_errors)
-        self.assertIn("Inference incomplete for 1 item",report.summary)
+        self.assertIn("other.js",report.coverage.inference_errors)
+        self.assertIn("Inference incomplete for 2 items",report.summary)
 
     def test_model_validation(self):
         line=review_range(self.repo,self.base,self.head,False).findings[0].line
@@ -91,12 +98,12 @@ class RangeReviewTests(unittest.TestCase):
             report=review_range(self.repo,self.base,self.head)
         self.assertEqual(len(report.findings),2)
         self.assertEqual(sum(f.origin=="llm" for f in report.findings),1)
-        model.complete=AsyncMock(return_value=json.dumps([dict(observation,line=1)]))
+        model.complete=AsyncMock(return_value=json.dumps([dict(observation,line=999)]))
         with patch("app.services.range_review.configured_model",return_value=model):
             report=review_range(self.repo,self.base,self.head)
         self.assertEqual(len(report.findings),1)
         self.assertIn("new.py",report.coverage.inference_errors)
-        self.assertIn("Inference incomplete for 1 item",report.summary)
+        self.assertIn("Inference incomplete for 2 items",report.summary)
 
     def test_external_provider_policy_gate_enforced_in_range_review(self):
         with patch.dict(

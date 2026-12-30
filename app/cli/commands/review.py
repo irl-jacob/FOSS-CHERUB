@@ -127,20 +127,34 @@ def review_commit_range(
     repo_path: str = typer.Argument("."),
     output: str = typer.Option("terminal"),
     no_llm: bool = typer.Option(True, "--no-llm/--llm"),
+    fallback: bool = typer.Option(False, "--fallback", help="Force deterministic static-only fallback view"),
+    tui: bool = typer.Option(False, "--tui", help="Launch the interactive 4-view commit-range TUI"),
     fail_on: Optional[str] = typer.Option(None, "--fail-on"),
 ):
-    """Review immutable Python changes between two Git commits."""
+    """Review immutable changes between two Git commits."""
     from app.services.range_review import markdown_report, review_range
 
     path = authorize_or_exit(repo_path, must_exist_dir=True)
-    if output not in {"json", "markdown", "terminal"}:
-        raise typer.BadParameter("Output must be json, markdown or terminal")
+    if tui:
+        from app.tui.range_app import main as range_tui_main
+        range_tui_main(
+            path,
+            base=base,
+            head=head,
+            enable_inference=(not no_llm and not fallback),
+            initial_view="fallback" if fallback else None,
+        )
+        return
+    if output not in {"json", "markdown", "sarif", "terminal"}:
+        raise typer.BadParameter("Output must be json, markdown, sarif or terminal")
     if fail_on not in {None, "high", "medium", "low"}:
         raise typer.BadParameter("Fail-on must be high, medium or low")
     try:
-        result = review_range(path, base, head, enable_inference=not no_llm)
+        result = review_range(path, base, head, enable_inference=(not no_llm and not fallback))
         if output == "json":
             render_json(result.to_dict())
+        elif output == "sarif":
+            render_sarif(result)
         elif output == "markdown":
             typer.echo(markdown_report(result), nl=False)
         else:

@@ -17,7 +17,6 @@
 from typing import Any, Dict, List, Optional
 
 from crag.config import (
-    FINAL_CONTEXT_CHUNKS,
     FUSION_TOP_K,
     HISTORICAL_TOP_K,
     LEXICAL_TOP_K,
@@ -29,8 +28,7 @@ from crag.config import (
     WEB_SEARCH_ENABLED,
 )
 from crag.db import CRAGDatabase
-from crag.evaluation.signals import compute_all_signals
-from crag.evaluation.states import DEFAULT_THRESHOLDS, RetrievalEvaluator
+from crag.evaluation.states import RetrievalEvaluator
 from crag.retrieval.base import Retriever
 from crag.retrieval.fusion import (
     deduplicate_candidates,
@@ -42,11 +40,12 @@ from crag.retrieval.lexical import LexicalRetriever
 from crag.retrieval.queries import QueryBuilder
 from crag.retrieval.semantic import SemanticRetriever
 from crag.retrieval.structural import StructuralRetriever
-from crag.security import redact_snippet, sanitize_for_telemetry
-from crag.schemas import CodeUnit, FindingContext, RetrievalCandidate
+from crag.security import redact_snippet
+from crag.schemas import CodeUnit, RetrievalCandidate
 from crag.indexing.coordinator import IndexingCoordinator
 from crag.refinement.context_refiner import ContextRefiner
 from crag.review import Reviewer
+from scanner.rules import scan_diff_hunks
 
 
 # External web search is disabled by default and never used as a retrieval fallback.
@@ -264,29 +263,55 @@ class CRAGPipeline:
         instructions: str = "",
         enable_inference: bool = True,
     ) -> Dict:
-        """Review changed code via diff-driven retrieval."""
+        """Review changed code via deterministic diff SAST + CRAG retrieval."""
+        sast_findings = scan_diff_hunks(diff_text)
         query_terms = QueryBuilder.from_diff(diff_text)
+        for sf in sast_findings:
+            if sf.cwe and sf.cwe not in query_terms:
+                query_terms.append(sf.cwe)
         query_text = QueryBuilder.join_terms(query_terms)
         snapshot_id = self.db.resolve_snapshot_id(repository_id)
         anchor_units = self._build_anchor_units(repository_id, changed_files, snapshot_id)
-        return self._run_review_flow(
+        if sast_findings:
+            primary = sast_findings[0]
+            cwes = ", ".join(sorted({f.cwe for f in sast_findings if f.cwe}))
+            summary_flow = "; ".join(
+                f"{f.path}:{f.line} [{f.cwe}] {f.message}" for f in sast_findings[:5]
+            )
+            finding_payload = {
+                "cwe_id": cwes or primary.cwe,
+                "severity": primary.severity,
+                "message": [f.message for f in sast_findings],
+                "code_snippet": diff_text,
+                "taint_flow": summary_flow,
+                "file_path": primary.path,
+                "line_number": primary.line,
+                "source": "native-diff-sast",
+            }
+        else:
+            finding_payload = {
+                "cwe_id": "",
+                "message": query_terms,
+                "code_snippet": diff_text,
+                "taint_flow": "",
+                "file_path": changed_files[0] if changed_files else "",
+                "source": "diff",
+            }
+        result = self._run_review_flow(
             workflow="diff",
             repository_id=repository_id,
             snapshot_id=snapshot_id,
             query_text=query_text,
             anchor_units=anchor_units,
-            review_finding_payload={
-                "cwe_id": "",
-                "message": query_terms,
-                "code_snippet": diff_text,
-                "taint_flow": "",
-                "file_path": "",
-                "source": "diff",
+            review_finding_payload=finding_payload,
+            extra_fields={
+                "query_terms": query_terms,
+                "scanner_findings": [f.to_legacy_dict() for f in sast_findings],
             },
-            extra_fields={"query_terms": query_terms},
             instructions=instructions,
             enable_inference=enable_inference,
         )
+        return result
 
     # ------------------------------------------------------------------
     # Workflow B: Finding-driven investigation
@@ -556,6 +581,9 @@ class CRAGPipeline:
             "to", "from", "by", "of", "as", "it", "its", "or", "not",
             "query", "finding", "code", "file", "line", "function",
             "class", "method", "variable", "cwe", "sql", "xss", "injection",
+            "def", "return", "self", "none", "true", "false", "import",
+            "const", "let", "var", "async", "await", "str", "int", "bool",
+            "dict", "list", "else", "elif", "try", "except", "pass",
         }
         seen = set()
         for t in tokens:

@@ -23,9 +23,29 @@ class ReviewService:
     sessions are distinct from scans and retrieval telemetry).
     """
 
-    def __init__(self, db: CRAGDatabase, pipeline: CRAGPipeline):
+    def __init__(self, db: Optional[CRAGDatabase] = None, pipeline: Optional[CRAGPipeline] = None):
         self.db = db
         self.pipeline = pipeline
+
+    def review_range(
+        self,
+        repo_path: str,
+        base_sha: str,
+        head_sha: str,
+        *,
+        enable_inference: bool = True,
+        checkpoint=None,
+    ):
+        """Run an immutable commit-range review behind the unified ReviewService interface."""
+        from app.services.range_review import review_range as run_range_review
+
+        return run_range_review(
+            repo_path,
+            base_sha,
+            head_sha,
+            enable_inference=enable_inference,
+            checkpoint=checkpoint,
+        )
 
     # ------------------------------------------------------------------
     # Workflow A: diff-driven general review

@@ -1,0 +1,79 @@
+{
+  "CWE-78": {
+    "name": "OS Command Injection",
+    "plain_title": "User input can run system commands",
+    "one_line_summary": "Someone could sneak extra computer commands into this text and run them on your machine.",
+    "why_not_to_use": "Gluing user input directly into a terminal command lets an attacker tack on their own instructions — like handing a clerk a note that says 'delete all files' after the normal request.",
+    "safe_pattern": "Pass command arguments as a separate list with shell=False instead of building one big command string."
+  },
+  "CWE-79": {
+    "name": "Cross-site Scripting (XSS)",
+    "plain_title": "User input can inject web page scripts",
+    "one_line_summary": "Someone could paste hidden script code that runs inside another visitor's browser.",
+    "why_not_to_use": "Putting raw user text directly into HTML lets the browser mistake it for page code, which can steal login sessions or change what users see.",
+    "safe_pattern": "Escape special HTML characters or use your framework's safe text rendering so user text stays plain text."
+  },
+  "CWE-89": {
+    "name": "SQL Injection",
+    "plain_title": "User input is pasted into a database query",
+    "one_line_summary": "Someone could type special characters and read, change, or delete database records they should not touch.",
+    "why_not_to_use": "Gluing user text straight into a database instruction lets a stranger rewrite the request — like letting someone edit a bank form after it was signed.",
+    "safe_pattern": "Use parameterized queries (placeholders like ? or %s) so the database treats user input strictly as plain data."
+  },
+  "CWE-94": {
+    "name": "Code Injection",
+    "plain_title": "Untrusted text can run as code or scripts",
+    "one_line_summary": "Text from an outside source (like a pull request title) could sneak in runnable commands.",
+    "why_not_to_use": "Inserting untrusted text directly into a script or automation step lets an outsider take over the script with their own commands.",
+    "safe_pattern": "Pass untrusted values through environment variables or quoted data parameters instead of pasting them into script code."
+  },
+  "CWE-95": {
+    "name": "Dynamic Code Execution",
+    "plain_title": "App executes text as live program code",
+    "one_line_summary": "Running dynamic text with eval or exec lets crafted input take full control of your program.",
+    "why_not_to_use": "eval() and exec() obey whatever code they receive with the same permissions as your app — like letting a visitor walk behind the counter and press any button.",
+    "safe_pattern": "Parse structured data safely (such as json.loads or ast.literal_eval) or map allowed choices with a dictionary."
+  },
+  "CWE-120": {
+    "name": "Buffer Copy without Checking Size",
+    "plain_title": "Data copy can overflow memory",
+    "one_line_summary": "Copying text without checking its length can spill over memory and crash or hijack the program.",
+    "why_not_to_use": "Functions like gets() and strcpy() keep writing until they see a stop marker, even if the destination box is already full.",
+    "safe_pattern": "Use length-checked functions (such as fgets, strncpy, or snprintf) that enforce the buffer size limit."
+  },
+  "CWE-134": {
+    "name": "Format String Vulnerability",
+    "plain_title": "User text used as a formatting template",
+    "one_line_summary": "Passing untrusted text as a print format string can leak memory contents or crash the program.",
+    "why_not_to_use": "Format tokens like %x or %n make printf read or write internal memory if the text itself comes from an outsider.",
+    "safe_pattern": "Always use a fixed literal template like printf(\"%s\", user_text)."
+  },
+  "CWE-284": {
+    "name": "Improper Access Control",
+    "plain_title": "Untrusted code runs with elevated permissions",
+    "one_line_summary": "A workflow with secret access could run untrusted code from an outside pull request.",
+    "why_not_to_use": "Checking out and running fork code under a privileged trigger exposes repository secrets and write permissions to strangers.",
+    "safe_pattern": "Use the standard read-only pull_request trigger, or avoid checking out untrusted PR head code in privileged jobs."
+  },
+  "CWE-295": {
+    "name": "Improper Certificate Validation",
+    "plain_title": "Website security check is turned off",
+    "one_line_summary": "Disabling TLS certificate checks lets someone on the network impersonate the server and spy on traffic.",
+    "why_not_to_use": "Turning off verify=True is like accepting an unsigned ID card — your app cannot tell if it is talking to the real server or an impostor.",
+    "safe_pattern": "Keep certificate verification enabled (verify=True) or configure a trusted private CA bundle path."
+  },
+  "CWE-502": {
+    "name": "Deserialization of Untrusted Data",
+    "plain_title": "Unsafe loading of saved data files",
+    "one_line_summary": "Loading untrusted files with pickle or unsafe YAML can silently run hidden attacker code.",
+    "why_not_to_use": "Formats like pickle and full YAML can construct arbitrary objects and execute commands just from being opened.",
+    "safe_pattern": "Use safe data-only formats like JSON or yaml.safe_load() instead of pickle or unsafe yaml.load()."
+  },
+  "CWE-798": {
+    "name": "Use of Hard-coded Credentials",
+    "plain_title": "Password or API key saved in code",
+    "one_line_summary": "A secret key or password is written right inside a source file where others can copy it.",
+    "why_not_to_use": "Anyone who reads the repository, commit history, or shared copy can grab the secret and access your accounts or data.",
+    "safe_pattern": "Move secrets into environment variables or a secret manager, and rotate any key that was committed."
+  }
+}

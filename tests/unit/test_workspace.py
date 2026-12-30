@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from app.services.config_service import ConfigService
+from crag.provider_config import ConfigService
 from app.services.workspace import Workspace, Task, TaskCancelled
 from app.services.review_service import ReviewService
 from app.services.result import ReviewResult, LLMReviewResult, CodeUnitResult

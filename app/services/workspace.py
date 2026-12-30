@@ -1,7 +1,6 @@
 """Worker-owned application context shared by terminal and CLI workflows."""
 from dataclasses import asdict, dataclass, field
 import json
-from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
@@ -39,9 +38,12 @@ class Workspace:
                 return {"findings": [], "reviews": [], "files": 0, "units": 0}
             rid = repo["id"]
             findings = db.get_findings_for_repository(rid)
+            ai_reviews = db.get_finding_ai_reviews_for_repository(rid)
+            for finding in findings:
+                finding["ai_review"] = ai_reviews.get(finding["id"])
             reviews = ReviewService(db, None).list_reviews(repository_id=rid, limit=500)
             counts = db.get_index_counts(rid)
-            return dict(counts, findings=findings, reviews=reviews)
+            return dict(counts, findings=findings, reviews=reviews, ai_reviews=ai_reviews)
 
     def run(self, task, payload, emit=lambda message: None):
         if task.kind == "range":
@@ -109,14 +111,26 @@ class Workspace:
                 result.scan_id = record_id
                 for finding in result.findings:
                     data = asdict(finding)
-                    for key in ("id", "scan_id", "repository_id", "primary_language"):
-                        data.pop(key)
+                    for key in ("id", "scan_id", "repository_id", "primary_language", "message"):
+                        data.pop(key, None)
                     if not isinstance(data.get("taint_flow"), (str, type(None))):
                         data["taint_flow"] = json.dumps(data["taint_flow"])
                     finding.id = db.insert_finding(record_id, rid, **data)
                     finding.scan_id = record_id
                 db.update_scan_status(record_id, "completed")
                 db.commit()
+            elif task.kind == "verify":
+                from .verification_service import VerificationService
+                all_findings = db.get_findings_for_repository(rid)
+                target_ids = set(payload.get("finding_ids") or [])
+                selected = [f for f in all_findings if not target_ids or f["id"] in target_ids]
+                emit(f"Checking {len(selected)} issue(s) with AI…")
+                verifier = VerificationService(self.repo_path, db=db)
+                result = verifier.verify_findings(selected, emit=emit, checkpoint=task.checkpoint)
+                db.commit()
+                task.status = "completed"
+                emit(f"AI check finished for {len(result)} issue(s)")
+                return result
             else:
                 from crag.pipeline import CRAGPipeline, _build_default_retrievers
                 from crag.review import Reviewer

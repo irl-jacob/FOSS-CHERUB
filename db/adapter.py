@@ -6,6 +6,7 @@
 
 import json
 import os
+from pathlib import Path
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -21,6 +22,13 @@ except ImportError:  # pragma: no cover - PostgreSQL optional
     HAS_POSTGRES = False
 
 
+def default_db_path() -> str:
+    """Return the user-scoped default SQLite DB path outside any repository CWD."""
+    data_home = os.getenv("XDG_DATA_HOME")
+    base = Path(data_home).expanduser() if data_home else Path.home() / ".local" / "share"
+    return str(base / "foss-cherub" / "foss_cherub.db")
+
+
 class DatabaseAdapter:
     """Unified database adapter for FOSS-CHERUB.
 
@@ -31,7 +39,8 @@ class DatabaseAdapter:
 
     def __init__(self, db_path: Optional[str] = None, use_postgres: bool = False):
         self.use_postgres = use_postgres and HAS_POSTGRES
-        self.db_path = db_path or os.getenv("FOSS_CHERUB_DB_PATH", "foss_cherub.db")
+        env_db = os.getenv("FOSS_CHERUB_DB_PATH", "").strip()
+        self.db_path = str(db_path) if db_path is not None else (env_db or default_db_path())
         self.conn: Optional[Any] = None
         self._connect()
 
@@ -49,6 +58,8 @@ class DatabaseAdapter:
             )
             self.conn.autocommit = True
         else:
+            if self.db_path != ":memory:" and not self.db_path.startswith("file:"):
+                Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(self.db_path)
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.row_factory = sqlite3.Row
@@ -815,13 +826,107 @@ class DatabaseAdapter:
         )
 
     # ------------------------------------------------------------------
-    # Context manager
+    # Advisory cache & plain-English AI finding reviews
     # ------------------------------------------------------------------
-    def __enter__(self):
-        return self
+    def get_advisory_cache(self, source: str, cache_key: str) -> Optional[Dict[str, Any]]:
+        return self._fetchone(
+            self._execute(
+                "SELECT * FROM advisory_cache WHERE source = ? AND cache_key = ?",
+                (source, cache_key),
+            )
+        )
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.close()
+    def put_advisory_cache(
+        self,
+        source: str,
+        cache_key: str,
+        payload_json: str,
+        fetched_at: str,
+        expires_at: str,
+    ) -> None:
+        self._execute(
+            """
+            INSERT INTO advisory_cache (source, cache_key, payload_json, fetched_at, expires_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(source, cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                fetched_at = excluded.fetched_at,
+                expires_at = excluded.expires_at
+            """,
+            (source, cache_key, payload_json, fetched_at, expires_at),
+        )
+
+    def upsert_finding_ai_review(
+        self,
+        finding_id: str,
+        *,
+        ai_verdict: str,
+        one_line_summary: str,
+        why_not_to_use: str,
+        suggested_fix_code: Optional[str] = None,
+        suggested_fix_steps: Optional[List[str]] = None,
+        why_fix_works: Optional[str] = None,
+        evidence_lines: Optional[List[Dict[str, Any]]] = None,
+        plain_confidence: str = "low_signal_missing_context",
+        missing_context: Optional[str] = None,
+        ai_model_id: Optional[str] = None,
+        ai_checked_at: Optional[str] = None,
+    ) -> None:
+        checked_at = ai_checked_at or self._now()
+        self._execute(
+            """
+            INSERT INTO finding_ai_reviews (
+                finding_id, ai_verdict, one_line_summary, why_not_to_use,
+                suggested_fix_code, suggested_fix_steps_json, why_fix_works,
+                evidence_lines_json, plain_confidence, missing_context,
+                ai_model_id, ai_checked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(finding_id) DO UPDATE SET
+                ai_verdict = excluded.ai_verdict,
+                one_line_summary = excluded.one_line_summary,
+                why_not_to_use = excluded.why_not_to_use,
+                suggested_fix_code = excluded.suggested_fix_code,
+                suggested_fix_steps_json = excluded.suggested_fix_steps_json,
+                why_fix_works = excluded.why_fix_works,
+                evidence_lines_json = excluded.evidence_lines_json,
+                plain_confidence = excluded.plain_confidence,
+                missing_context = excluded.missing_context,
+                ai_model_id = excluded.ai_model_id,
+                ai_checked_at = excluded.ai_checked_at
+            """,
+            (
+                finding_id,
+                ai_verdict,
+                one_line_summary,
+                why_not_to_use,
+                suggested_fix_code,
+                json.dumps(suggested_fix_steps or []),
+                why_fix_works,
+                json.dumps(evidence_lines or []),
+                plain_confidence,
+                missing_context,
+                ai_model_id,
+                checked_at,
+            ),
+        )
+
+    def get_finding_ai_reviews_for_repository(self, repository_id: str) -> Dict[str, Dict[str, Any]]:
+        rows = self._fetchall(
+            self._execute(
+                """
+                SELECT r.* FROM finding_ai_reviews r
+                JOIN findings f ON f.id = r.finding_id
+                WHERE f.repository_id = ?
+                """,
+                (repository_id,),
+            )
+        )
+        result: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            row["suggested_fix_steps"] = self._parse_json(row.get("suggested_fix_steps_json")) or []
+            row["evidence_lines"] = self._parse_json(row.get("evidence_lines_json")) or []
+            result[row["finding_id"]] = row
+        return result
 
 
 __all__ = ["DatabaseAdapter"]

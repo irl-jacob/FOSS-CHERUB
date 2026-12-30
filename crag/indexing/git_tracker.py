@@ -10,7 +10,7 @@
 
 import hashlib
 import subprocess
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 
 class GitTracker:

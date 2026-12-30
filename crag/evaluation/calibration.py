@@ -6,9 +6,7 @@
 # Calibration goal: maximize finding precision at target recall.
 
 import json
-import math
-import statistics
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from crag.db import CRAGDatabase
 from crag.evaluation.states import DEFAULT_THRESHOLDS, RetrievalEvaluator
@@ -102,7 +100,6 @@ def _evaluate_thresholds(
 
     for r in records:
         coverage = r["coverage"]
-        agreement = r["agreement"]
         actual_state = r["state"]
 
         # Apply routing logic

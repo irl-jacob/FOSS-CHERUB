@@ -19,6 +19,7 @@ class TestTUIApp(unittest.IsolatedAsyncioTestCase):
         self.env = patch.dict(os.environ, {
             "FOSS_CHERUB_DB_PATH": self.temp.name + "/workspace.db",
             "FOSS_CHERUB_SETTINGS_PATH": self.temp.name + "/settings.json",
+            "FOSS_CHERUB_SKIP_ONBOARDING": "1",
         })
         self.env.start()
 
@@ -156,7 +157,7 @@ class TestTUIApp(unittest.IsolatedAsyncioTestCase):
 
     async def test_workflow_controls_and_saved_settings_under_override(self):
         from textual.widgets import Button
-        from app.services.config_service import ConfigService
+        from crag.provider_config import ConfigService
         config = ConfigService()
         saved = config.load_saved()
         saved["chat_model"] = "saved-model"
@@ -365,3 +366,173 @@ class TestTUIApp(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertEqual(app.query_one('#source', TextArea).text, content)
                 self.assertIn(snapshot, str(app.query_one('#source-label').render()))
+
+    async def test_nvim_modes_bufferline_vim_keys_and_colon_commands(self):
+        from textual.widgets import Button, Static
+
+        repo = Path(self.temp.name)
+        os.environ["FOSS_CHERUB_AUTHORIZED_ROOTS"] = str(repo)
+        db = CRAGDatabase()
+        rid = db.get_or_create_repository(str(repo))
+        scan = db.create_scan(rid)
+        db.insert_finding(scan, rid, "native", "a.py", 1, severity="HIGH", cwe_id="CWE-89")
+        db.insert_finding(scan, rid, "native", "b.py", 2, severity="MEDIUM", cwe_id="CWE-78")
+        db.conn.commit()
+        db.close()
+
+        app = FossCherubApp(repo_path=str(repo), vim_mode=True)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            app.show_page("review")
+            await pilot.pause()
+            self.assertEqual(app.vim_mode, "NORMAL")
+            self.assertEqual(str(app.query_one("#mode-badge", Static).render()), "NORMAL")
+            self.assertEqual(str(app.query_one("#lualine-buffer", Static).render()), "1:review.md")
+
+            # 'i' enters INSERT mode; Escape returns to NORMAL mode
+            await pilot.press("i")
+            await pilot.pause()
+            self.assertEqual(app.vim_mode, "INSERT")
+            self.assertEqual(app.focused.id, "task-input")
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(app.vim_mode, "NORMAL")
+
+            # ':' enters COMMAND mode and executes :findings
+            await pilot.press(":")
+            await pilot.pause()
+            self.assertEqual(app.vim_mode, "COMMAND")
+            self.assertEqual(app.focused.id, "command-input")
+            app.query_one("#command-input", Input).value = ":findings"
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "findings")
+            self.assertEqual(str(app.query_one("#lualine-buffer", Static).render()), "2:findings.qf")
+            self.assertEqual(app.vim_mode, "NORMAL")
+
+            # j/k move DataTable row cursor in NORMAL mode
+            table = app.query_one("#findings-table", DataTable)
+            self.assertEqual(table.cursor_row, 0)
+            await pilot.press("j")
+            await pilot.pause()
+            self.assertEqual(table.cursor_row, 1)
+            await pilot.press("k")
+            await pilot.pause()
+            self.assertEqual(table.cursor_row, 0)
+
+            # Bufferline tab click & H/L/number shortcuts
+            app.on_button_pressed(Button.Pressed(app.query_one("#buf-history", Button)))
+            await pilot.pause()
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "history")
+            await pilot.press("L")
+            await pilot.pause()
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "intelligence")
+            await pilot.press("H")
+            await pilot.pause()
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "history")
+            await pilot.press("6")
+            await pilot.pause()
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "settings")
+
+            # '/' pre-fills command input with '/'
+            await pilot.press("/")
+            await pilot.pause()
+            self.assertEqual(app.vim_mode, "COMMAND")
+            self.assertEqual(app.query_one("#command-input", Input).value, "/")
+
+    async def test_beginner_defaults_disable_vim_keys(self):
+        from textual.widgets import ContentSwitcher, Static
+        app = FossCherubApp()
+        async with app.run_test(size=(120, 36)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertFalse(app.vim_mode_enabled)
+            self.assertEqual(app.vim_mode, "READY")
+            self.assertEqual(str(app.query_one("#mode-badge", Static).render()), "READY")
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "home")
+            await pilot.press("2")
+            await pilot.pause()
+            # Without vim_mode enabled, single-key '2' must not hijack navigation.
+            self.assertEqual(app.query_one("#pages", ContentSwitcher).current, "home")
+
+    async def test_home_kpi_cards_and_plain_english_finding_card(self):
+        from app.tui.widgets.kpi_card import KpiCard
+        from textual.widgets import Collapsible, Label, Static
+
+        repo = Path(self.temp.name)
+        os.environ["FOSS_CHERUB_AUTHORIZED_ROOTS"] = str(repo)
+        db = CRAGDatabase()
+        rid = db.get_or_create_repository(str(repo))
+        scan = db.create_scan(rid)
+        fid = db.insert_finding(
+            scan,
+            rid,
+            "native",
+            "app.py",
+            10,
+            severity="CRITICAL",
+            cwe_id="CWE-89",
+            code_snippet="cursor.execute(f'SELECT * FROM u WHERE id={uid}')",
+        )
+        db.upsert_finding_ai_review(
+            fid,
+            ai_verdict="likely_vulnerable",
+            one_line_summary="User input is pasted straight into a database query.",
+            why_not_to_use="Attackers can sneak extra database commands into the input box.",
+            suggested_fix_code="cursor.execute('SELECT * FROM u WHERE id=?', (uid,))",
+            suggested_fix_steps=["Replace the f-string with a placeholder.", "Pass uid as a tuple."],
+            why_fix_works="Placeholders keep user text separate from SQL commands.",
+            evidence_lines=[{"path": "app.py", "start_line": 10, "end_line": 10, "role": "flagged_sink"}],
+            plain_confidence="high_signal",
+            missing_context=None,
+            ai_model_id="gemini-2.5-flash",
+        )
+        db.conn.commit()
+        db.close()
+
+        app = FossCherubApp(repo_path=str(repo))
+        async with app.run_test(size=(120, 36)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIn("1", str(app.query_one("#kpi-critical", KpiCard).render()))
+            self.assertIn("1", str(app.query_one("#kpi-verified", KpiCard).render()))
+            self.assertIn("User input is pasted straight", str(app.query_one("#top-issues", Static).render()))
+            app.show_page("findings")
+            await pilot.pause()
+            row = app.data["findings"][0]
+            from app.tui.widgets.finding_card import FindingCard
+            app.query_one("#finding-card", FindingCard).show_finding(
+                row,
+                cwe_info=app._advisory_offline.get_cwe_info("CWE-89", fetch_examples=False),
+            )
+            await pilot.pause()
+            self.assertTrue(app.query_one("#fc-tech", Collapsible).collapsed)
+            self.assertIn("likely risky", str(app.query_one("#fc-header", Label).render()))
+            self.assertIn("SELECT * FROM u WHERE id=?", str(app.query_one("#fc-after", Static).render()))
+            self.assertIn("not a library CVE", str(app.query_one("#fc-refs", Static).render()))
+
+    async def test_onboarding_wizard_offline_skip_and_provider_steps(self):
+        from app.tui.screens.onboarding import OnboardingModal
+        from crag.provider_config import ConfigService
+        from textual.widgets import Button, Checkbox
+
+        with patch.dict(os.environ, {"FOSS_CHERUB_SKIP_ONBOARDING": ""}):
+            app = FossCherubApp()
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                await pilot.pause()
+                self.assertIsInstance(app.screen, OnboardingModal)
+                modal = app.screen
+                # Advance to Step 2 (provider picker + cloud consent)
+                modal.on_button_pressed(Button.Pressed(modal.query_one("#ob-next", Button)))
+                await pilot.pause()
+                self.assertEqual(modal.step, 2)
+                self.assertTrue(modal.query_one("#ob-consent", Checkbox).display)
+                # Skip to offline mode persists onboarding_completed=True and chat_provider="none"
+                modal.on_button_pressed(Button.Pressed(modal.query_one("#ob-skip", Button)))
+                await pilot.pause()
+                saved = ConfigService().load_saved()
+                self.assertTrue(saved["onboarding_completed"])
+                self.assertEqual(saved["chat_provider"], "none")
+                self.assertEqual(len(app.screen_stack), 1)

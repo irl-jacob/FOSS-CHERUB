@@ -1,36 +1,488 @@
-Screen { background: $background; color: $foreground; }
-#brand { height: 2; padding: 0 2; color: $primary; text-style: bold; background: $surface; }
-#repo-status { height: 2; padding: 0 2; color: $text-muted; }
-#workspace { height: 1fr; }
-#navigation { width: 22; padding: 1; background: $surface; border-right: solid $panel; }
-.nav-button { width: 100%; margin-bottom: 1; border: none; text-align: left; background: $surface; }
-.nav-button.selected { background: $panel; color: $primary; text-style: bold; }
-#primary { width: 2fr; min-width: 35; padding: 0 1; }
-#pages { height: 1fr; }
-#pages > VerticalScroll, #pages > Vertical { padding: 1; }
-.page-title { text-style: bold; color: $primary; margin-bottom: 1; height: 2; }
-.muted { color: $text-muted; margin-bottom: 1; height: auto; }
-#inspector { width: 1fr; min-width: 30; padding: 1; background: $surface; border-left: solid $panel; }
-#source { height: 2fr; min-height: 6; border: round $panel; }
-#source-label { height: auto; margin: 1 0; color: $text-muted; }
-#evidence-details { height: 1fr; }
-#task-input { height: 9; border: round $panel; margin: 1 0; }
-Input, Select { margin-bottom: 1; }
-Input:focus, TextArea:focus { border: round $primary; }
-.actions { height: 3; margin: 1 0; }
-.actions Button { margin-right: 1; min-width: 10; }
-.filters { height: 4; }
-#severity { width: 20; margin-right: 1; }
-DataTable { height: 1fr; margin: 1 0; }
-#task-status { height: 1; color: $primary; }
-#activity { height: 4; color: $text-muted; border-left: solid $panel; padding-left: 1; }
-#command-input { margin: 1 0 0 0; }
-#result { height: auto; }
-#settings Input, #settings Select { width: 100%; }
-Button { border: round $panel; }
-Button:focus { text-style: bold; border: round $primary; }
+/* Beginner-first Security Health Dashboard + Tokyo Night / WCAG 2.1 AA styling */
+Screen {
+    background: $background;
+    color: $foreground;
+}
 
-#replacement { height: 12; border: round $panel; margin: 1 0; }
-#correction-diff { height: auto; }
+/* Top header strip */
+#header-bar {
+    height: 1;
+    background: $surface;
+    border-bottom: solid #5f6a91;
+}
+#brand {
+    width: auto;
+    height: 1;
+    padding: 0 2 0 1;
+    color: #16161e;
+    background: #7aa2f7;
+    text-style: bold;
+}
+#repo-status {
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+    color: #c0caf5;
+    background: $surface;
+    overflow: hidden;
+}
 
-#inference-controls Label { width: 1fr; content-align: left middle; }
+/* Main horizontal split */
+#workspace {
+    height: 1fr;
+}
+
+/* Left navigation sidebar */
+#navigation {
+    width: 24;
+    padding: 0 1;
+    background: $surface;
+    border-right: solid #5f6a91;
+}
+.explorer-title {
+    color: #7aa2f7;
+    text-style: bold;
+    padding: 1 0 0 0;
+    height: 2;
+}
+.nav-button {
+    width: 100%;
+    height: 1;
+    min-height: 1;
+    margin: 0;
+    padding: 0 1;
+    border: none;
+    text-align: left;
+    background: $surface;
+    color: #c0caf5;
+}
+.nav-button:hover {
+    background: #24283b;
+    color: #ffffff;
+}
+.nav-button.selected {
+    background: #283457;
+    color: #7dcfff;
+    text-style: bold;
+    border-left: heavy #7aa2f7;
+}
+.explorer-footer {
+    color: #9aa5ce;
+    margin-top: 1;
+    height: auto;
+}
+
+/* Primary center workspace */
+#primary {
+    width: 2fr;
+    min-width: 35;
+    padding: 0;
+    background: $background;
+}
+
+/* Top tab strip (visible even at 80x24) */
+#bufferline {
+    height: 1;
+    background: $surface;
+    border-bottom: solid #5f6a91;
+    overflow: hidden;
+}
+.buffer-tab {
+    width: auto;
+    min-width: 6;
+    height: 1;
+    min-height: 1;
+    margin: 0;
+    padding: 0 1;
+    border: none;
+    background: $surface;
+    color: #9aa5ce;
+}
+.buffer-tab:hover {
+    background: #24283b;
+    color: #ffffff;
+}
+.buffer-tab.active {
+    background: $background;
+    color: #7dcfff;
+    text-style: bold;
+}
+
+#pages {
+    height: 1fr;
+}
+#pages > VerticalScroll, #pages > Vertical {
+    padding: 1 1 0 1;
+}
+.page-title {
+    text-style: bold;
+    color: #7aa2f7;
+    margin-bottom: 0;
+    height: 1;
+}
+.muted {
+    color: #9aa5ce;
+    margin-bottom: 1;
+    height: auto;
+}
+
+/* Home Dashboard KPI row & widgets */
+#kpi-row {
+    height: auto;
+    margin: 0 0 1 0;
+}
+.kpi-card {
+    width: 1fr;
+    min-width: 14;
+    height: 5;
+    padding: 0 1;
+    margin-right: 1;
+    border: round #5f6a91;
+    background: $surface;
+    color: #c0caf5;
+    content-align: center middle;
+    text-align: center;
+}
+.kpi-card.kpi-critical {
+    border: round #f7768e;
+    color: #f7768e;
+}
+.kpi-card.kpi-high {
+    border: round #ff9e64;
+    color: #ff9e64;
+}
+.kpi-card.kpi-medium {
+    border: round #e0af68;
+    color: #e0af68;
+}
+.kpi-card.kpi-verified {
+    border: round #9ece6a;
+    color: #9ece6a;
+}
+#home-actions {
+    margin: 0 0 1 0;
+}
+#scan-progress {
+    height: 1;
+    margin: 0 0 1 0;
+}
+#trend-sparkline {
+    height: 3;
+    margin: 0 0 1 0;
+    color: #7dcfff;
+    background: $surface;
+    border: solid #5f6a91;
+    padding: 0 1;
+}
+#top-issues {
+    height: auto;
+    min-height: 3;
+    padding: 1;
+    margin: 0 0 1 0;
+    background: $surface;
+    border: solid #5f6a91;
+    color: #c0caf5;
+}
+
+/* Finding plain-English detail card */
+FindingCard {
+    height: auto;
+    margin: 1 0 1 0;
+    padding: 1;
+    background: $surface;
+    border: solid #5f6a91;
+}
+.fc-header {
+    text-style: bold;
+    color: #7dcfff;
+    margin-bottom: 1;
+    height: auto;
+}
+.fc-summary {
+    color: #ffffff;
+    margin-bottom: 1;
+    height: auto;
+}
+.fc-section-title {
+    color: #7aa2f7;
+    text-style: bold;
+    margin-top: 1;
+    height: auto;
+}
+.fc-body {
+    color: #c0caf5;
+    margin-bottom: 1;
+    height: auto;
+}
+#fc-diff-row {
+    height: auto;
+    margin: 0 0 1 0;
+}
+.fc-code-box {
+    width: 1fr;
+    height: auto;
+    min-height: 4;
+    padding: 0 1;
+    margin-right: 1;
+    background: $background;
+    border: solid #5f6a91;
+}
+#fc-before-box {
+    border: solid #f7768e;
+}
+#fc-after-box {
+    border: solid #9ece6a;
+}
+.fc-code-label {
+    color: #9aa5ce;
+    text-style: bold;
+    height: 1;
+}
+#fc-tech {
+    margin-top: 1;
+    border: solid #5f6a91;
+}
+
+/* Onboarding wizard modal */
+OnboardingModal {
+    align: center middle;
+}
+#onboarding-dialog {
+    width: 78;
+    max-width: 96%;
+    height: 28;
+    max-height: 92%;
+    padding: 1 2;
+    background: $surface;
+    border: heavy #7aa2f7;
+}
+#ob-title {
+    color: #7aa2f7;
+    text-style: bold;
+    height: 1;
+}
+#ob-step-label {
+    color: #9aa5ce;
+    margin-bottom: 1;
+    height: 1;
+}
+#ob-steps {
+    height: 1fr;
+    margin-bottom: 1;
+}
+.ob-label {
+    color: #c0caf5;
+    text-style: bold;
+    margin-top: 1;
+    height: auto;
+}
+#ob-actions {
+    height: 3;
+    align: right middle;
+}
+#ob-actions Button {
+    margin-left: 1;
+}
+#ob-probe-spinner {
+    height: 3;
+}
+
+/* Source & evidence inspector (right) */
+#inspector {
+    width: 1fr;
+    min-width: 30;
+    padding: 0 1;
+    background: $surface;
+    border-left: solid #5f6a91;
+}
+.inspector-title {
+    color: #bb9af7;
+    text-style: bold;
+    padding: 1 0 0 0;
+    height: 2;
+}
+#source {
+    height: 2fr;
+    min-height: 6;
+    border: solid #5f6a91;
+    background: $background;
+}
+#source:focus {
+    border: solid #7aa2f7;
+}
+#source-label {
+    height: auto;
+    margin: 0 0 1 0;
+    color: #7dcfff;
+}
+#evidence-details {
+    height: 1fr;
+    border-top: solid #5f6a91;
+    padding-top: 1;
+}
+
+/* Inputs, editors, tables */
+#task-input {
+    height: 8;
+    border: solid #5f6a91;
+    background: $surface;
+    margin: 0 0 1 0;
+}
+#replacement {
+    height: 11;
+    border: solid #5f6a91;
+    background: $surface;
+    margin: 0 0 1 0;
+}
+Input, Select {
+    margin-bottom: 1;
+    background: $surface;
+    border: solid #5f6a91;
+}
+Input:focus, TextArea:focus, Select:focus {
+    border: solid #7aa2f7;
+}
+.actions {
+    height: 3;
+    margin: 0 0 1 0;
+}
+.actions Button {
+    margin-right: 1;
+    min-width: 10;
+}
+.filters {
+    height: 3;
+    margin-bottom: 1;
+}
+#severity {
+    width: 20;
+    margin-right: 1;
+}
+DataTable {
+    height: 1fr;
+    min-height: 6;
+    margin: 0 0 1 0;
+    background: $surface;
+    border: solid #5f6a91;
+}
+DataTable:focus {
+    border: solid #7aa2f7;
+}
+#result, #correction-diff {
+    height: auto;
+}
+#settings Input, #settings Select {
+    width: 100%;
+}
+Button {
+    border: solid #5f6a91;
+    background: #24283b;
+    color: #c0caf5;
+}
+Button:focus {
+    text-style: bold;
+    border: solid #7aa2f7;
+}
+Button.-primary {
+    background: #3d59a1;
+    color: #ffffff;
+    border: solid #7aa2f7;
+}
+
+#inference-controls {
+    height: 3;
+    margin-bottom: 1;
+}
+#inference-controls Label {
+    width: 1fr;
+    content-align: left middle;
+}
+
+/* Activity log */
+#activity {
+    height: 3;
+    color: #c0caf5;
+    background: $surface;
+    border-top: solid #5f6a91;
+    padding: 0 1;
+}
+
+/* Statusline */
+#lualine {
+    height: 1;
+    background: #1f2335;
+    overflow: hidden;
+}
+#mode-badge {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+    text-style: bold;
+    background: #7aa2f7;
+    color: #16161e;
+}
+#mode-badge.mode-insert {
+    background: #9ece6a;
+    color: #16161e;
+}
+#mode-badge.mode-command {
+    background: #e0af68;
+    color: #16161e;
+}
+#mode-badge.mode-running {
+    background: #bb9af7;
+    color: #16161e;
+}
+#lualine-buffer {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+    background: #292e42;
+    color: #c0caf5;
+}
+#task-status {
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+    color: #c0caf5;
+    background: #1f2335;
+    overflow: hidden;
+}
+#cursor-pos {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+    background: #292e42;
+    color: #7dcfff;
+}
+
+/* Command line (: / /) */
+#cmdline {
+    height: 1;
+    background: $surface;
+}
+#cmdline-prompt {
+    width: 2;
+    height: 1;
+    padding: 0 0 0 1;
+    color: #e0af68;
+    background: $surface;
+    text-style: bold;
+}
+#command-input {
+    width: 1fr;
+    height: 1;
+    margin: 0;
+    padding: 0 1 0 0;
+    border: none;
+    background: $surface;
+    color: #c0caf5;
+}
+#command-input:focus {
+    border: none;
+}
+
+Footer {
+    background: $surface;
+    color: #9aa5ce;
+}

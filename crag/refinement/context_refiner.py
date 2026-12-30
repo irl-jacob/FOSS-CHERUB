@@ -12,7 +12,7 @@
 #
 # A generated summary is NEVER treated as proof of a security vulnerability.
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from crag.schemas import CodeUnit, RetrievalCandidate
 

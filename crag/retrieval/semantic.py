@@ -9,8 +9,11 @@ from typing import List
 import numpy as np
 
 from crag.db import CRAGDatabase
+from crag.llm.providers import create_embedding_model
+from crag.provider_config import ConfigService
 from crag.retrieval.base import Retriever
 from crag.schemas import CodeUnit, RetrievalCandidate
+from crag.security import redact_secrets
 
 
 class SemanticRetriever(Retriever):
@@ -145,74 +148,25 @@ class SemanticRetriever(Retriever):
         return candidates
 
     def _embed_query(self, query_text: str):
-        """Embed the query text using the default embedding model provider.
-
-        Returns a numpy array or None if embedding fails.
-        """
+        """Embed the query text via the policy-enforced embedding provider factory."""
         model = self.db.get_default_embedding_model()
         if model is None:
             return None
 
         provider = model["provider"]
-
         try:
-            if provider == "sentence-transformers":
-                return self._embed_sentence_transformers(query_text, model)
-            elif provider == "ollama":
-                return self._embed_ollama(query_text, model)
-            elif provider == "openai-compat":
-                return self._embed_openai_compat(query_text, model)
-            else:
-                return None
-        except Exception:
-            return None
-
-    def _embed_sentence_transformers(self, query_text: str, model: dict):
-        """Embed using sentence-transformers (optional dependency)."""
-        try:
-            from sentence_transformers import SentenceTransformer
-
-            model_name = model["name"]
-            # Load model (cached after first call)
-            if not hasattr(self, "_st_model"):
-                self._st_model = SentenceTransformer(model_name)
-            emb = self._st_model.encode([query_text])[0]
-            return np.asarray(emb, dtype=np.float32)
-        except ImportError:
-            return None
-        except Exception:
-            return None
-
-    def _embed_ollama(self, query_text: str, model: dict):
-        """Embed using Ollama (optional dependency)."""
-        try:
-            import ollama
-
-            model_name = model["name"]
-            base_url = None  # could be from config
-            resp = ollama.embed(model=model_name, input=query_text)
-            emb = resp["embeddings"][0]
-            return np.asarray(emb, dtype=np.float32)
-        except ImportError:
-            return None
-        except Exception:
-            return None
-
-    def _embed_openai_compat(self, query_text: str, model: dict):
-        """Embed using OpenAI-compatible endpoint (optional dependency)."""
-        try:
-            import openai
-
-            base_url = model.get("base_url") or None
-            client = openai.OpenAI(base_url=base_url) if base_url else openai.OpenAI()
-            resp = client.embeddings.create(
-                model=model["name"],
-                input=query_text,
+            config = ConfigService().load()
+            embedder = create_embedding_model(
+                provider=provider,
+                model_id=model.get("id") or model.get("name"),
+                base_url=model.get("base_url") or None,
+                config=config,
             )
-            emb = resp.data[0].embedding
-            return np.asarray(emb, dtype=np.float32)
-        except ImportError:
-            return None
+            safe_query = redact_secrets(query_text)
+            vectors = embedder.embed([safe_query])
+            if not vectors:
+                return None
+            return np.asarray(vectors[0], dtype=np.float32)
         except Exception:
             return None
 

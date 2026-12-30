@@ -1,0 +1,34 @@
+services:
+  foss-cherub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: foss-cherub:1.0.0
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    # Allow reaching a host-side Ollama server via http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${TARGET_REPO:-.}:/workspace
+      - cherub-config:/home/cherub/.config/foss-cherub
+      - cherub-data:/home/cherub/.local/share/foss-cherub
+    environment:
+      FOSS_CHERUB_AUTHORIZED_ROOTS: /workspace
+      FOSS_CHERUB_CHAT_PROVIDER: ${FOSS_CHERUB_CHAT_PROVIDER:-none}
+      FOSS_CHERUB_CHAT_MODEL: ${FOSS_CHERUB_CHAT_MODEL:-}
+      FOSS_CHERUB_CHAT_BASE_URL: ${FOSS_CHERUB_CHAT_BASE_URL:-}
+      FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER: ${FOSS_CHERUB_ENABLE_EXTERNAL_PROVIDER:-false}
+      FOSS_CHERUB_NVD_API_KEY: ${FOSS_CHERUB_NVD_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      FOSS_CHERUB_VIM_KEYS: ${FOSS_CHERUB_VIM_KEYS:-0}
+      FOSS_CHERUB_SKIP_ONBOARDING: ${FOSS_CHERUB_SKIP_ONBOARDING:-0}
+      NO_COLOR: ${NO_COLOR:-}
+    command: ["menu"]
+
+volumes:
+  cherub-config:
+  cherub-data:

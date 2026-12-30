@@ -144,9 +144,6 @@ def rerank_with_structural_boost(
     Boosts candidates that are in the same file or have direct caller/callee
     relationships. This is a lightweight rerank — no cross-encoder model.
     """
-    # Build a set of file paths present in candidates
-    file_paths = {c.unit.path for c in candidates}
-
     # Build a map of unit qualified_name -> candidate for relationship lookup
     by_qname: Dict[str, RetrievalCandidate] = {}
     for c in candidates:

@@ -210,7 +210,7 @@ class TestCLIRegressions(unittest.TestCase):
     def test_config_set_does_not_save_environment_overrides(self):
         import tempfile, os
         from pathlib import Path
-        from app.services.config_service import ConfigService
+        from crag.provider_config import ConfigService
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
             with patch.dict(os.environ, {"FOSS_CHERUB_SETTINGS_PATH": str(path)}):
@@ -228,7 +228,7 @@ class TestCLIRegressions(unittest.TestCase):
     def test_models_switch_persists_choice(self):
         import tempfile, os
         from pathlib import Path
-        from app.services.config_service import ConfigService
+        from crag.provider_config import ConfigService
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
             with patch.dict(os.environ, {"FOSS_CHERUB_SETTINGS_PATH": str(path)}):

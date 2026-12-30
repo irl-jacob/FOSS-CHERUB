@@ -11,7 +11,7 @@
 # Path agreement is a SIGNAL, not a strict correctness requirement.
 # Independent retrieval methods may discover complementary code evidence.
 
-from typing import Any, Dict, List
+from typing import Dict, List
 
 from crag.schemas import RetrievalCandidate
 

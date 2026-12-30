@@ -6,7 +6,7 @@
 from abc import ABC, abstractmethod
 from typing import List
 
-from crag.schemas import CodeUnit, RetrievalCandidate
+from crag.schemas import RetrievalCandidate
 
 
 class Retriever(ABC):

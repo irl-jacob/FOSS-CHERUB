@@ -252,6 +252,34 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     ),
     (3, "Complete review payloads", "ALTER TABLE reviews ADD COLUMN result_payload TEXT;"),
     (4, "Explicit CVE association", "ALTER TABLE findings ADD COLUMN cve_id TEXT;"),
+    (
+        5,
+        "Advisory cache and plain-English AI finding verification table",
+        """
+        CREATE TABLE IF NOT EXISTS advisory_cache (
+            source TEXT NOT NULL,
+            cache_key TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            fetched_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (source, cache_key)
+        );
+        CREATE TABLE IF NOT EXISTS finding_ai_reviews (
+            finding_id TEXT PRIMARY KEY REFERENCES findings(id),
+            ai_verdict TEXT NOT NULL,
+            one_line_summary TEXT NOT NULL,
+            why_not_to_use TEXT NOT NULL,
+            suggested_fix_code TEXT,
+            suggested_fix_steps_json TEXT,
+            why_fix_works TEXT,
+            evidence_lines_json TEXT,
+            plain_confidence TEXT,
+            missing_context TEXT,
+            ai_model_id TEXT,
+            ai_checked_at TEXT NOT NULL
+        );
+        """,
+    ),
 ]
 
 

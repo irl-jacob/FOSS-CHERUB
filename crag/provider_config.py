@@ -3,11 +3,23 @@
 Lives in ``crag/`` so adapters and factories share one configuration seam
 without importing upward into ``app/``.
 """
+import ipaddress
 import json
 import os
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlparse
+
+CHAT_PROVIDERS = (
+    "none",
+    "gemini",
+    "openai",
+    "anthropic",
+    "ollama",
+    "openai-compat",
+    "qwen-local",
+)
+EMBEDDING_PROVIDERS = ("ollama", "openai-compat", "sentence-transformers")
 
 DEFAULTS: Dict[str, Any] = {
     "chat_provider": "ollama",
@@ -16,6 +28,10 @@ DEFAULTS: Dict[str, Any] = {
     "embedding_provider": "sentence-transformers",
     "embedding_model": "",
     "external_provider_enabled": False,
+    "onboarding_completed": False,
+    "vim_mode": False,
+    "theme": "tokyo-night",
+    "cve_lookup_enabled": True,
 }
 
 ENV: Dict[str, str] = {key: "FOSS_CHERUB_" + key.upper() for key in DEFAULTS}
@@ -30,9 +46,6 @@ ENV_ALIASES: Dict[str, tuple[str, ...]] = {
 
 OPENAI_API_KEY_ENVS: tuple[str, ...] = ("FOSS_CHERUB_OPENAI_API_KEY", "OPENAI_API_KEY")
 
-CHAT_PROVIDERS = ("ollama", "openai-compat", "qwen-local")
-EMBEDDING_PROVIDERS = ("ollama", "openai-compat", "sentence-transformers")
-
 
 def get_openai_api_key(env: Optional[Mapping[str, str]] = None) -> str:
     """Return the configured OpenAI-compatible API key from environment variables."""
@@ -44,6 +57,43 @@ def get_openai_api_key(env: Optional[Mapping[str, str]] = None) -> str:
     return ""
 
 
+def default_settings_path() -> Path:
+    """Return the user-scoped default settings path outside any repository CWD."""
+    config_home = os.getenv("XDG_CONFIG_HOME")
+    base = Path(config_home).expanduser() if config_home else Path.home() / ".config"
+    return base / "foss-cherub" / "settings.json"
+
+
+def is_loopback_url(url: str) -> bool:
+    """Return True when ``url`` targets a loopback host or IP address."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in ("localhost", "localhost.localdomain"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_provider_url(url: str) -> None:
+    """Validate that a provider endpoint uses HTTP(S) and is not a link-local/metadata target."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Base URL must be an HTTP(S) URL")
+    host = (parsed.hostname or "").strip().lower()
+    if host in ("metadata", "metadata.google.internal", "instance-data"):
+        raise ValueError("Base URL cannot target cloud metadata endpoints")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+        raise ValueError("Base URL cannot target link-local, unspecified, or multicast addresses")
+
+
 def _parse_bool(raw: str) -> bool:
     return raw.lower() in ("1", "true", "yes", "on")
 
@@ -52,7 +102,8 @@ class ConfigService:
     """Load, resolve, validate, and persist nonsecret provider preferences."""
 
     def __init__(self, path: Optional[str | Path] = None):
-        self.path = Path(path or os.getenv("FOSS_CHERUB_SETTINGS_PATH", ".foss-cherub/settings.json"))
+        env_path = os.getenv("FOSS_CHERUB_SETTINGS_PATH", "").strip()
+        self.path = Path(path) if path is not None else (Path(env_path) if env_path else default_settings_path())
 
     def load_saved(self) -> Dict[str, Any]:
         values = dict(DEFAULTS)
@@ -77,7 +128,7 @@ class ConfigService:
     ) -> Dict[str, Any]:
         """Apply runtime environment overrides without changing stored preferences."""
         source = os.environ if env is None else env
-        values = dict(preferences)
+        values = dict(DEFAULTS, **preferences)
         for key, env_name in ENV.items():
             raw: Optional[str] = None
             if env_name in source:
@@ -103,9 +154,7 @@ class ConfigService:
             raise ValueError("Unknown embedding provider")
         url = values["chat_base_url"]
         if url:
-            parsed = urlparse(url)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc:
-                raise ValueError("Base URL must be an HTTP(S) URL")
+            validate_provider_url(url)
         if not isinstance(values["external_provider_enabled"], bool):
             raise ValueError("External provider setting must be a boolean")
 
@@ -117,7 +166,16 @@ class ConfigService:
         self.validate(merged)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(merged, stream, indent=2)
+                stream.write("\n")
+        except BaseException:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+            raise
+        os.chmod(str(temporary), 0o600)
         temporary.replace(self.path)
 
     def reset(self) -> None:
@@ -132,5 +190,8 @@ __all__ = [
     "CHAT_PROVIDERS",
     "EMBEDDING_PROVIDERS",
     "ConfigService",
+    "default_settings_path",
     "get_openai_api_key",
+    "is_loopback_url",
+    "validate_provider_url",
 ]

@@ -63,11 +63,39 @@ class ModelService:
         embed = cfg["embedding_provider"]
         return [
             {
+                "name": "gemini",
+                "type": "chat",
+                "external": True,
+                "active_chat": chat == "gemini",
+                "active_embedding": False,
+            },
+            {
+                "name": "openai",
+                "type": "chat",
+                "external": True,
+                "active_chat": chat == "openai",
+                "active_embedding": False,
+            },
+            {
+                "name": "anthropic",
+                "type": "chat",
+                "external": True,
+                "active_chat": chat == "anthropic",
+                "active_embedding": False,
+            },
+            {
                 "name": "ollama",
                 "type": "chat + embeddings",
                 "external": False,
                 "active_chat": chat == "ollama",
                 "active_embedding": embed == "ollama",
+            },
+            {
+                "name": "none",
+                "type": "offline",
+                "external": False,
+                "active_chat": chat == "none",
+                "active_embedding": False,
             },
             {
                 "name": "openai-compat",

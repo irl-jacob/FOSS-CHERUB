@@ -1,0 +1,38 @@
+# VCS & local environments
+.git
+.github
+.venv
+venv
+env
+
+# Python build/cache artifacts
+__pycache__
+*.py[cod]
+*$py.class
+*.egg-info
+.eggs
+build
+dist
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Local databases, backups, exports & secrets (never bake into image)
+*.db
+*.db-shm
+*.db-wal
+*.bak.*
+*.sarif
+credentials.json
+settings.json
+.env
+.env.*
+
+# Dev-only / legacy directories
+tests
+docs
+legacy
+archive
+data_processing
+*.md
+!README.md

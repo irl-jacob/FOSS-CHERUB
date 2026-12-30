@@ -33,15 +33,16 @@ class QwenLocalChatModel(ChatModel):
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
+            allow_remote_code = os.getenv("FOSS_CHERUB_TRUST_REMOTE_CODE", "").lower() in ("1", "true", "yes")
             self._tokenizer = AutoTokenizer.from_pretrained(
                 self.model_path,
-                trust_remote_code=True,
+                trust_remote_code=allow_remote_code,
             )
             self._model = AutoModelForCausalLM.from_pretrained(
                 self.model_path,
                 torch_dtype=torch.float16,
                 device_map="auto",
-                trust_remote_code=True,
+                trust_remote_code=allow_remote_code,
             )
             self._device = "cuda" if torch.cuda.is_available() else "cpu"
         except Exception:
@@ -63,17 +64,19 @@ class QwenLocalChatModel(ChatModel):
                 "Provide FOSS_CHERUB_MODEL_PATH or use a different provider."
             )
 
-        # Build prompt from messages (simple concatenation for causal LM)
+        # Build prompt using tokenizer chat template when available
         prompt = self._build_prompt(messages)
 
         inputs = self._tokenizer(prompt, return_tensors="pt").to(self._device)
+        prompt_token_len = inputs["input_ids"].shape[1]
 
         import torch
 
+        max_new = kwargs.get("max_new_tokens") or kwargs.get("max_tokens") or 1536
         with torch.no_grad():
             outputs = self._model.generate(
                 **inputs,
-                max_new_tokens=kwargs.get("max_new_tokens", 1536),
+                max_new_tokens=max_new,
                 temperature=kwargs.get("temperature", 0.4),
                 do_sample=kwargs.get("do_sample", True),
                 top_p=kwargs.get("top_p", 0.85),
@@ -82,14 +85,8 @@ class QwenLocalChatModel(ChatModel):
                 use_cache=True,
             )
 
-        response = self._tokenizer.decode(outputs[0], skip_special_tokens=True)
-        # Extract only the response part after the prompt
-        if "Response:" in response:
-            response = response.split("Response:")[-1].strip()
-        else:
-            response = response[len(prompt):].strip()
-
-        return response
+        generated_tokens = outputs[0][prompt_token_len:]
+        return self._tokenizer.decode(generated_tokens, skip_special_tokens=True).strip()
 
     def max_tokens(self) -> int:
         """Return max context window. Qwen2.5-Coder: 32768."""
@@ -97,17 +94,19 @@ class QwenLocalChatModel(ChatModel):
 
     def _build_prompt(self, messages: List[Dict[str, str]]) -> str:
         """Build a prompt from chat messages."""
+        if self._tokenizer is not None and hasattr(self._tokenizer, "apply_chat_template"):
+            try:
+                return self._tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True
+                )
+            except Exception:
+                pass
         parts = []
         for msg in messages:
             role = msg.get("role", "user")
             content = msg.get("content", "")
-            if role == "system":
-                parts.append(f"系统: {content}")
-            elif role == "user":
-                parts.append(f"用户: {content}")
-            elif role == "assistant":
-                parts.append(f"助手: {content}")
-        parts.append("助手:")
+            parts.append(f"{role.capitalize()}: {content}")
+        parts.append("Assistant:")
         return "\n".join(parts)
 
 

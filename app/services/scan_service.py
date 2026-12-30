@@ -4,7 +4,7 @@ Wraps ``scanner.foss_scanner.FOSSCHERUBScanner`` and writes findings to the
 database. Neither the CLI nor the TUI instantiates the scanner directly.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from scanner.foss_scanner import FOSSCHERUBScanner
 
@@ -35,30 +35,34 @@ class ScanService:
         model_path = model_path or self.model_path
         scanner = self.scanner if model_path == self.model_path else FOSSCHERUBScanner(None, model_path)
 
-        df = scanner.scan_path(repository_path)
+        if isinstance(scanner, FOSSCHERUBScanner):
+            records = scanner.scan_records(repository_path)
+        else:
+            df = scanner.scan_path(repository_path)
+            records = df.to_dict(orient="records") if df is not None and not df.empty else []
 
         findings: List[FindingResult] = []
-        if df is not None and not df.empty:
-            for row in df.to_dict(orient="records"):
-                finding = FindingResult(
-                    id=str(row.get("id", "")),
-                    repository_id=repository_id,
-                    source=row.get("source", scanner.last_scan_engine),
-                    cwe_id=row.get("cwe_id"),
-                    cve_id=None,
-                    severity=row.get("severity"),
-                    file_path=row.get("file_path", ""),
-                    line_number=int(row.get("line_number", 0) or 0),
-                    code_snippet=row.get("code_snippet"),
-                    taint_flow=row.get("taint_flow"),
-                    primary_language=row.get("primary_language"),
-                    retrieval_state=row.get("retrieval_state", "NOT_RETRIEVED"),
-                    retrieval_score=row.get("retrieval_score"),
-                    evidence_ids=row.get("evidence_ids", []) or [],
-                    llm_conclusion=row.get("llm_conclusion"),
-                    verification_status=row.get("verification_status", "unverified"),
-                )
-                findings.append(finding)
+        for row in records:
+            finding = FindingResult(
+                id=str(row.get("id", "")),
+                repository_id=repository_id,
+                source=row.get("source", scanner.last_scan_engine),
+                cwe_id=row.get("cwe_id"),
+                cve_id=None,
+                severity=row.get("severity"),
+                file_path=row.get("file_path", ""),
+                line_number=int(row.get("line_number", 0) or 0),
+                code_snippet=row.get("code_snippet"),
+                taint_flow=row.get("taint_flow"),
+                primary_language=row.get("primary_language"),
+                retrieval_state=row.get("retrieval_state", "NOT_RETRIEVED"),
+                retrieval_score=row.get("retrieval_score"),
+                evidence_ids=row.get("evidence_ids", []) or [],
+                llm_conclusion=row.get("llm_conclusion"),
+                verification_status=row.get("verification_status", "unverified"),
+                message=row.get("vulnerability") or row.get("message"),
+            )
+            findings.append(finding)
 
         stats = {
             "total": len(findings),

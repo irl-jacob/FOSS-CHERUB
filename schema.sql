@@ -263,3 +263,29 @@ CREATE INDEX IF NOT EXISTS idx_reviews_repo ON reviews(repository_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_status ON reviews(status);
 CREATE INDEX IF NOT EXISTS idx_reviews_verdict ON reviews(verdict);
 CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC);
+
+-- ==================== Advisory Cache (Migration 5) ====================
+CREATE TABLE IF NOT EXISTS advisory_cache (
+    source TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (source, cache_key)
+);
+
+-- ==================== Plain-English AI Finding Reviews (Migration 5) ====================
+CREATE TABLE IF NOT EXISTS finding_ai_reviews (
+    finding_id TEXT PRIMARY KEY REFERENCES findings(id),
+    ai_verdict TEXT NOT NULL,
+    one_line_summary TEXT NOT NULL,
+    why_not_to_use TEXT NOT NULL,
+    suggested_fix_code TEXT,
+    suggested_fix_steps_json TEXT,
+    why_fix_works TEXT,
+    evidence_lines_json TEXT,
+    plain_confidence TEXT,
+    missing_context TEXT,
+    ai_model_id TEXT,
+    ai_checked_at TEXT NOT NULL
+);

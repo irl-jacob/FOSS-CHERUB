@@ -88,7 +88,9 @@ class TestProviderConfigAndModelService(unittest.TestCase):
 
     def test_list_providers_marks_active(self):
         providers = self.service.list_providers()
-        self.assertEqual(len(providers), 4)
+        self.assertEqual(len(providers), 8)
+        names = {p["name"] for p in providers}
+        self.assertTrue({"gemini", "openai", "anthropic", "ollama", "none", "openai-compat", "qwen-local", "sentence-transformers"}.issubset(names))
         active = [p["name"] for p in providers if p["active_chat"]]
         self.assertEqual(active, ["ollama"])
 

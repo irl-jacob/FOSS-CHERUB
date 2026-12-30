@@ -2,11 +2,12 @@
 #
 # Supports both chat (reasoning) and embeddings via local Ollama.
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 
-from crag.llm.providers import ChatModel, EmbeddingModel
+from crag.llm.providers import ChatModel, EmbeddingModel, LLMResponse
+from crag.provider_config import validate_provider_url
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_CHAT_MODEL = "qwen2.5-coder:7b"
@@ -19,14 +20,31 @@ class OllamaChatModel(ChatModel):
     def __init__(self, model: Optional[str] = None, base_url: Optional[str] = None):
         self.model = model or DEFAULT_OLLAMA_CHAT_MODEL
         self.base_url = (base_url or DEFAULT_OLLAMA_BASE_URL).rstrip("/")
+        validate_provider_url(self.base_url)
 
     async def complete(self, messages: List[Dict[str, str]], **kwargs) -> str:
         """Generate a chat completion via Ollama."""
-        payload = {
+        resp = await self.complete_structured(messages, schema=None, **kwargs)
+        return resp.content
+
+    async def complete_structured(
+        self,
+        messages: List[Dict[str, str]],
+        schema: Optional[Dict[str, Any]] = None,
+        *,
+        name: str = "structured_response",
+        **kwargs,
+    ) -> LLMResponse:
+        """Generate a chat completion via Ollama with optional JSON schema format."""
+        payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": False,
         }
+        if schema is not None:
+            payload["format"] = schema
+        elif "format" in kwargs and kwargs["format"] is not None:
+            payload["format"] = kwargs["format"]
         options = {key: kwargs[key] for key in ("temperature", "top_p", "num_predict", "seed")
                    if key in kwargs}
         if "max_tokens" in kwargs and "num_predict" not in options:
@@ -41,7 +59,11 @@ class OllamaChatModel(ChatModel):
         )
         resp.raise_for_status()
         data = resp.json()
-        return data.get("message", {}).get("content", "")
+        return LLMResponse(
+            content=data.get("message", {}).get("content", ""),
+            finish_reason=data.get("done_reason"),
+            model=data.get("model", self.model),
+        )
 
     def probe(self, timeout: int = 10) -> bool:
         """Send a minimal bounded chat request to verify reachability."""
@@ -70,6 +92,7 @@ class OllamaEmbeddingModel(EmbeddingModel):
         parts = (model_id or f"ollama:{DEFAULT_OLLAMA_EMBED_MODEL}:latest").split(":")
         self.model = parts[1] if len(parts) > 1 else DEFAULT_OLLAMA_EMBED_MODEL
         self.base_url = (base_url or DEFAULT_OLLAMA_BASE_URL).rstrip("/")
+        validate_provider_url(self.base_url)
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         """Embed texts via Ollama."""

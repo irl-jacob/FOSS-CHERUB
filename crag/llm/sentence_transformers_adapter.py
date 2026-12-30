@@ -2,7 +2,7 @@
 #
 # Local embedding model (optional dependency). Used for semantic retrieval.
 
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 from crag.llm.providers import EmbeddingModel
 

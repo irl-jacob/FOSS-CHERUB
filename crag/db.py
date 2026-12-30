@@ -8,9 +8,6 @@
 #   - retrieval_eval_logs (for threshold calibration)
 
 import hashlib
-import json
-import os
-import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -354,6 +351,73 @@ class CRAGDatabase(DatabaseAdapter):
             resolved=resolved,
         )
 
+    def resolve_call_target(
+        self, call_id: int, callee_unit_id: int, callee_file: str
+    ) -> None:
+        """Bind an unresolved call record to its resolved target code unit."""
+        self._execute(
+            """
+            UPDATE calls
+            SET callee_unit_id = ?, callee_file = ?, resolved = 1
+            WHERE id = ?
+            """,
+            (callee_unit_id, callee_file, call_id),
+        )
+
+    def get_imported_units_for_file(
+        self, repository_id: str, source_file: str, snapshot_id: str
+    ) -> List[Dict[str, Any]]:
+        """Return code units in files imported by ``source_file`` within ``snapshot_id``."""
+        imports = self._fetchall(
+            self._execute(
+                """
+                SELECT imported_module, imported_names FROM imports
+                WHERE repository_id = ? AND snapshot_id = ? AND source_file = ?
+                """,
+                (repository_id, snapshot_id, source_file),
+            )
+        )
+        if not imports:
+            return []
+        all_units = self._fetchall(
+            self._execute(
+                """
+                SELECT * FROM code_units
+                WHERE repository_id = ? AND snapshot_id = ? AND unit_type != 'file'
+                """,
+                (repository_id, snapshot_id),
+            )
+        )
+        if not all_units:
+            return []
+        matched: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for imp in imports:
+            mod = (imp.get("imported_module") or "").strip()
+            if not mod:
+                continue
+            mod_path = mod.lstrip(".").replace(".", "/")
+            raw_names = imp.get("imported_names")
+            names: set[str] = set()
+            if isinstance(raw_names, str) and raw_names:
+                try:
+                    import json
+                    parsed = json.loads(raw_names)
+                    if isinstance(parsed, list):
+                        names = {str(x) for x in parsed}
+                except ValueError:
+                    pass
+            for unit in all_units:
+                if unit["id"] in seen_ids:
+                    continue
+                upath = unit["path"]
+                stem = upath.rsplit(".", 1)[0]
+                if stem == mod_path or stem.endswith("/" + mod_path) or upath == mod or upath.endswith("/" + mod):
+                    if not names or unit.get("name") in names:
+                        seen_ids.add(unit["id"])
+                        matched.append(unit)
+        return matched
+
     # ------------------------------------------------------------------
     # Embeddings
     # ------------------------------------------------------------------
@@ -462,6 +526,13 @@ class CRAGDatabase(DatabaseAdapter):
             """
         )
         return cur.rowcount if hasattr(cur, "rowcount") else -1
+
+    def sync_fts(self) -> int:
+        """Ensure FTS5 triggers exist and rebuild if stale."""
+        self.ensure_fts_triggers()
+        if self.count_code_units() != self.count_fts_rows():
+            self.rebuild_fts()
+        return self.count_fts_rows()
 
     def fts_search(
         self, query: str, repository_id: str, snapshot_id: str, limit: int = 50

@@ -9,7 +9,6 @@
 # All extraction is read-only static analysis. No repository code is executed.
 
 import hashlib
-import os
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -104,7 +103,6 @@ class TreeSitterExtractor:
           - calls: list of call dicts
         """
         source_bytes = content.encode("utf-8")
-        file_hash = self._sha256(content)
         tree = self.parse(content, language)
 
         units: List[Dict] = []
@@ -159,21 +157,10 @@ class TreeSitterExtractor:
         self, node, source_bytes, file_path, units, symbols, imports, calls
     ):
         """Extract Python-specific AST nodes."""
-        # Walk top-level definitions
         for child in node.children:
-            if child.type in ("function_definition", "async_function_definition"):
-                self._add_function_unit(
-                    child, source_bytes, file_path, units, symbols, calls, "function"
-                )
-            elif child.type == "class_definition":
-                self._add_class_unit(
-                    child, source_bytes, file_path, units, symbols, calls
-                )
-            elif child.type == "import_from" or child.type == "import_statement":
-                self._add_python_import(child, source_bytes, file_path, imports)
-            elif child.type == "expression_statement":
-                # Check for assignment at module level (e.g., x = ...)
-                pass
+            self._visit_python_top_node(
+                child, source_bytes, file_path, units, symbols, imports, calls
+            )
 
         # File-level unit
         content = self._node_text(source_bytes, node)
@@ -190,9 +177,50 @@ class TreeSitterExtractor:
             "parent_unit_id": None,
         })
 
-    def _add_function_unit(
-        self, node, source_bytes, file_path, units, symbols, calls, func_type
+    def _visit_python_top_node(
+        self,
+        node,
+        source_bytes,
+        file_path,
+        units,
+        symbols,
+        imports,
+        calls,
+        *,
+        span_node=None,
     ):
+        outer = span_node or node
+        if node.type == "decorated_definition":
+            for child in node.children:
+                if child.type in ("function_definition", "async_function_definition", "class_definition"):
+                    self._visit_python_top_node(
+                        child, source_bytes, file_path, units, symbols, imports, calls, span_node=node
+                    )
+        elif node.type in ("function_definition", "async_function_definition"):
+            self._add_function_unit(
+                node, source_bytes, file_path, units, symbols, calls, "function", span_node=outer
+            )
+        elif node.type == "class_definition":
+            self._add_class_unit(
+                node, source_bytes, file_path, units, symbols, calls, span_node=outer
+            )
+        elif node.type in ("import_from", "import_from_statement", "import_statement"):
+            self._add_python_import(node, source_bytes, file_path, imports)
+
+    def _add_function_unit(
+        self,
+        node,
+        source_bytes,
+        file_path,
+        units,
+        symbols,
+        calls,
+        func_type,
+        *,
+        scope: Optional[str] = None,
+        span_node=None,
+    ):
+        outer = span_node or node
         name_node = None
         for child in node.children:
             if child.type == "identifier":
@@ -201,14 +229,17 @@ class TreeSitterExtractor:
         func_name = (
             self._node_text(source_bytes, name_node) if name_node else "unknown"
         )
-        content = self._node_text(source_bytes, node)
+        qualified_name = (
+            f"{file_path}::{scope}.{func_name}" if scope else f"{file_path}::{func_name}"
+        )
+        content = self._node_text(source_bytes, outer)
         unit = {
-            "unit_type": "function",
+            "unit_type": func_type,
             "name": func_name,
-            "qualified_name": f"{file_path}::{func_name}",
-            "scope": None,
-            "start_line": node.start_point[0] + 1,
-            "end_line": node.end_point[0] + 1,
+            "qualified_name": qualified_name,
+            "scope": scope,
+            "start_line": outer.start_point[0] + 1,
+            "end_line": outer.end_point[0] + 1,
             "content": content,
             "content_hash": self._sha256(content),
             "ast_type": node.type,
@@ -218,39 +249,41 @@ class TreeSitterExtractor:
 
         symbol = {
             "symbol_name": func_name,
-            "qualified_name": unit["qualified_name"],
-            "symbol_type": "function",
+            "qualified_name": qualified_name,
+            "symbol_type": func_type,
             "language": "python",
-            "scope": None,
+            "scope": scope,
             "defined_in": file_path,
-            "defined_line": node.start_point[0] + 1,
+            "defined_line": outer.start_point[0] + 1,
         }
         symbols.append(symbol)
 
-        # Extract call sites within this function
         self._extract_calls_in_node(
-            node, source_bytes, file_path, func_name, calls
+            node, source_bytes, file_path, qualified_name, calls
         )
 
     def _add_class_unit(
-        self, node, source_bytes, file_path, units, symbols, calls
+        self, node, source_bytes, file_path, units, symbols, calls, *, span_node=None
     ):
+        outer = span_node or node
         name_node = None
+        body_node = None
         for child in node.children:
-            if child.type == "identifier":
+            if child.type == "identifier" and name_node is None:
                 name_node = child
-                break
+            elif child.type == "block":
+                body_node = child
         class_name = (
             self._node_text(source_bytes, name_node) if name_node else "unknown"
         )
-        content = self._node_text(source_bytes, node)
+        content = self._node_text(source_bytes, outer)
         unit = {
             "unit_type": "class",
             "name": class_name,
             "qualified_name": f"{file_path}::{class_name}",
             "scope": None,
-            "start_line": node.start_point[0] + 1,
-            "end_line": node.end_point[0] + 1,
+            "start_line": outer.start_point[0] + 1,
+            "end_line": outer.end_point[0] + 1,
             "content": content,
             "content_hash": self._sha256(content),
             "ast_type": node.type,
@@ -265,16 +298,31 @@ class TreeSitterExtractor:
             "language": "python",
             "scope": None,
             "defined_in": file_path,
-            "defined_line": node.start_point[0] + 1,
+            "defined_line": outer.start_point[0] + 1,
         }
         symbols.append(symbol)
 
-        # Extract methods inside class
-        for child in node.children:
+        # Extract methods inside class body (including @decorated methods)
+        body_children = body_node.children if body_node is not None else node.children
+        for child in body_children:
             if child.type in ("function_definition", "async_function_definition"):
                 self._add_function_unit(
-                    child, source_bytes, file_path, units, symbols, calls, "method"
+                    child, source_bytes, file_path, units, symbols, calls, "method", scope=class_name
                 )
+            elif child.type == "decorated_definition":
+                for inner in child.children:
+                    if inner.type in ("function_definition", "async_function_definition"):
+                        self._add_function_unit(
+                            inner,
+                            source_bytes,
+                            file_path,
+                            units,
+                            symbols,
+                            calls,
+                            "method",
+                            scope=class_name,
+                            span_node=child,
+                        )
 
     def _add_python_import(
         self, node, source_bytes, file_path, imports
@@ -283,15 +331,40 @@ class TreeSitterExtractor:
         imported_module = ""
         imported_names = []
 
-        for child in node.children:
-            if child.type == "dotted_name":
-                imported_module = self._node_text(source_bytes, child)
-            elif child.type == "import_list":
-                for name_child in child.children:
-                    if name_child.type == "identifier":
-                        imported_names.append(
-                            self._node_text(source_bytes, name_child)
-                        )
+        if node.type in ("import_from", "import_from_statement"):
+            seen_import_kw = False
+            for child in node.children:
+                if child.type == "import":
+                    seen_import_kw = True
+                elif not seen_import_kw and child.type in ("dotted_name", "relative_import"):
+                    imported_module = self._node_text(source_bytes, child)
+                elif seen_import_kw:
+                    if child.type in ("dotted_name", "identifier"):
+                        imported_names.append(self._node_text(source_bytes, child))
+                    elif child.type == "aliased_import":
+                        for sub in child.children:
+                            if sub.type in ("dotted_name", "identifier"):
+                                imported_names.append(self._node_text(source_bytes, sub))
+                                break
+                    elif child.type == "import_list":
+                        for name_child in child.children:
+                            if name_child.type in ("identifier", "dotted_name"):
+                                imported_names.append(self._node_text(source_bytes, name_child))
+        else:
+            for child in node.children:
+                if child.type == "dotted_name":
+                    mod = self._node_text(source_bytes, child)
+                    if not imported_module:
+                        imported_module = mod
+                    imported_names.append(mod)
+                elif child.type == "aliased_import":
+                    for sub in child.children:
+                        if sub.type == "dotted_name":
+                            mod = self._node_text(source_bytes, sub)
+                            if not imported_module:
+                                imported_module = mod
+                            imported_names.append(mod)
+                            break
 
         imports.append({
             "source_file": file_path,
@@ -304,19 +377,10 @@ class TreeSitterExtractor:
     def _extract_calls_in_node(
         self, node, source_bytes, file_path, caller_name, calls
     ):
-        """Find call_expression nodes within a function body."""
+        """Find call expressions within a function or method body."""
         for child in node.children:
-            if child.type == "call":
-                func_node = None
-                for c in child.children:
-                    if c.type in ("identifier", "attribute"):
-                        func_node = c
-                        break
-                callee = (
-                    self._node_text(source_bytes, func_node)
-                    if func_node
-                    else "unknown"
-                )
+            if child.type in ("call", "call_expression", "method_invocation"):
+                callee = self._extract_callee_name(child, source_bytes)
                 calls.append({
                     "caller_file": file_path,
                     "caller_unit": caller_name,
@@ -324,26 +388,32 @@ class TreeSitterExtractor:
                     "callee_file": None,
                     "line": child.start_point[0] + 1,
                 })
-            # Recurse into nested blocks
             self._extract_calls_in_node(
                 child, source_bytes, file_path, caller_name, calls
             )
 
+    def _extract_callee_name(self, call_node, source_bytes: bytes) -> str:
+        if call_node.type == "method_invocation":
+            parts = []
+            for c in call_node.children:
+                if c.type in ("identifier", "field_access"):
+                    parts.append(self._node_text(source_bytes, c))
+                elif c.type == "argument_list":
+                    break
+            return ".".join(parts) if parts else "unknown"
+        for c in call_node.children:
+            if c.type in ("identifier", "attribute", "member_expression", "field_expression", "scoped_identifier"):
+                return self._node_text(source_bytes, c)
+        return "unknown"
+
     # ------------------------------------------------------------------
-    # JavaScript extraction (simplified)
+    # JavaScript extraction
     # ------------------------------------------------------------------
     def _extract_javascript(
         self, node, source_bytes, file_path, units, symbols, imports, calls
     ):
         for child in node.children:
-            if child.type in ("function_declaration", "generator_function_declaration"):
-                self._add_js_function(child, source_bytes, file_path, units, symbols, calls)
-            elif child.type == "class_declaration":
-                self._add_js_class(child, source_bytes, file_path, units, symbols, calls)
-            elif child.type == "import_statement":
-                self._add_js_import(child, source_bytes, file_path, imports)
-            elif child.type == "export_statement":
-                pass
+            self._visit_js_node(child, source_bytes, file_path, units, symbols, imports, calls)
 
         content = self._node_text(source_bytes, node)
         units.append({
@@ -359,8 +429,91 @@ class TreeSitterExtractor:
             "parent_unit_id": None,
         })
 
+    def _visit_js_node(
+        self, node, source_bytes, file_path, units, symbols, imports, calls, *, span_node=None
+    ):
+        outer = span_node or node
+        if node.type in ("function_declaration", "generator_function_declaration"):
+            self._add_js_function(node, source_bytes, file_path, units, symbols, calls, span_node=outer)
+        elif node.type == "class_declaration":
+            self._add_js_class(node, source_bytes, file_path, units, symbols, calls, span_node=outer)
+        elif node.type == "import_statement":
+            self._add_js_import(node, source_bytes, file_path, imports)
+        elif node.type in ("lexical_declaration", "variable_declaration"):
+            for decl in node.children:
+                if decl.type == "variable_declarator":
+                    name_node = None
+                    fn_node = None
+                    for sub in decl.children:
+                        if sub.type == "identifier" and name_node is None:
+                            name_node = sub
+                        elif sub.type in ("arrow_function", "function_expression", "function"):
+                            fn_node = sub
+                    if name_node is not None and fn_node is not None:
+                        func_name = self._node_text(source_bytes, name_node)
+                        self._add_js_named_function(
+                            fn_node, func_name, source_bytes, file_path, units, symbols, calls, span_node=outer
+                        )
+        elif node.type == "export_statement":
+            for child in node.children:
+                if child.type in (
+                    "function_declaration",
+                    "generator_function_declaration",
+                    "class_declaration",
+                    "lexical_declaration",
+                    "variable_declaration",
+                ):
+                    self._visit_js_node(
+                        child, source_bytes, file_path, units, symbols, imports, calls, span_node=node
+                    )
+
+    def _add_js_named_function(
+        self,
+        node,
+        func_name: str,
+        source_bytes,
+        file_path,
+        units,
+        symbols,
+        calls,
+        *,
+        unit_type: str = "function",
+        scope: Optional[str] = None,
+        span_node=None,
+    ):
+        outer = span_node or node
+        qualified_name = (
+            f"{file_path}::{scope}.{func_name}" if scope else f"{file_path}::{func_name}"
+        )
+        content = self._node_text(source_bytes, outer)
+        unit = {
+            "unit_type": unit_type,
+            "name": func_name,
+            "qualified_name": qualified_name,
+            "scope": scope,
+            "start_line": outer.start_point[0] + 1,
+            "end_line": outer.end_point[0] + 1,
+            "content": content,
+            "content_hash": self._sha256(content),
+            "ast_type": node.type,
+            "parent_unit_id": None,
+        }
+        units.append(unit)
+        symbols.append({
+            "symbol_name": func_name,
+            "qualified_name": qualified_name,
+            "symbol_type": unit_type,
+            "language": "javascript",
+            "scope": scope,
+            "defined_in": file_path,
+            "defined_line": outer.start_point[0] + 1,
+        })
+        self._extract_calls_in_node(
+            node, source_bytes, file_path, qualified_name, calls
+        )
+
     def _add_js_function(
-        self, node, source_bytes, file_path, units, symbols, calls
+        self, node, source_bytes, file_path, units, symbols, calls, *, span_node=None
     ):
         name_node = None
         for child in node.children:
@@ -370,52 +523,32 @@ class TreeSitterExtractor:
         func_name = (
             self._node_text(source_bytes, name_node) if name_node else "unknown"
         )
-        content = self._node_text(source_bytes, node)
-        unit = {
-            "unit_type": "function",
-            "name": func_name,
-            "qualified_name": f"{file_path}::{func_name}",
-            "scope": None,
-            "start_line": node.start_point[0] + 1,
-            "end_line": node.end_point[0] + 1,
-            "content": content,
-            "content_hash": self._sha256(content),
-            "ast_type": node.type,
-            "parent_unit_id": None,
-        }
-        units.append(unit)
-        symbols.append({
-            "symbol_name": func_name,
-            "qualified_name": unit["qualified_name"],
-            "symbol_type": "function",
-            "language": "javascript",
-            "scope": None,
-            "defined_in": file_path,
-            "defined_line": node.start_point[0] + 1,
-        })
-        self._extract_calls_in_node(
-            node, source_bytes, file_path, func_name, calls
+        self._add_js_named_function(
+            node, func_name, source_bytes, file_path, units, symbols, calls, span_node=span_node
         )
 
     def _add_js_class(
-        self, node, source_bytes, file_path, units, symbols, calls
+        self, node, source_bytes, file_path, units, symbols, calls, *, span_node=None
     ):
+        outer = span_node or node
         name_node = None
+        body_node = None
         for child in node.children:
-            if child.type == "identifier":
+            if child.type == "identifier" and name_node is None:
                 name_node = child
-                break
+            elif child.type == "class_body":
+                body_node = child
         class_name = (
             self._node_text(source_bytes, name_node) if name_node else "unknown"
         )
-        content = self._node_text(source_bytes, node)
+        content = self._node_text(source_bytes, outer)
         unit = {
             "unit_type": "class",
             "name": class_name,
             "qualified_name": f"{file_path}::{class_name}",
             "scope": None,
-            "start_line": node.start_point[0] + 1,
-            "end_line": node.end_point[0] + 1,
+            "start_line": outer.start_point[0] + 1,
+            "end_line": outer.end_point[0] + 1,
             "content": content,
             "content_hash": self._sha256(content),
             "ast_type": node.type,
@@ -429,20 +562,49 @@ class TreeSitterExtractor:
             "language": "javascript",
             "scope": None,
             "defined_in": file_path,
-            "defined_line": node.start_point[0] + 1,
+            "defined_line": outer.start_point[0] + 1,
         })
+        if body_node is not None:
+            for child in body_node.children:
+                if child.type == "method_definition":
+                    prop = next(
+                        (c for c in child.children if c.type in ("property_identifier", "identifier")),
+                        None,
+                    )
+                    method_name = self._node_text(source_bytes, prop) if prop else "unknown"
+                    self._add_js_named_function(
+                        child,
+                        method_name,
+                        source_bytes,
+                        file_path,
+                        units,
+                        symbols,
+                        calls,
+                        unit_type="method",
+                        scope=class_name,
+                    )
 
     def _add_js_import(self, node, source_bytes, file_path, imports):
         content = self._node_text(source_bytes, node)
         imported_module = ""
+        imported_names = []
         for child in node.children:
-            if child.type in ("string_literal", "import_clause"):
-                # The module is typically in a string_literal at end
-                pass
+            if child.type in ("string", "string_literal"):
+                imported_module = self._node_text(source_bytes, child).strip("\"'`")
+            elif child.type == "import_clause":
+                for sub in child.children:
+                    if sub.type == "identifier":
+                        imported_names.append(self._node_text(source_bytes, sub))
+                    elif sub.type == "named_imports":
+                        for spec in sub.children:
+                            if spec.type == "import_specifier":
+                                ident = next((x for x in spec.children if x.type == "identifier"), None)
+                                if ident is not None:
+                                    imported_names.append(self._node_text(source_bytes, ident))
         imports.append({
             "source_file": file_path,
             "imported_module": imported_module,
-            "imported_names": [],
+            "imported_names": imported_names,
             "line": node.start_point[0] + 1,
             "content": content,
         })
@@ -453,15 +615,16 @@ class TreeSitterExtractor:
     def _extract_generic(
         self, node, source_bytes, file_path, units, symbols, imports, calls
     ):
-        """Best-effort extraction for Java, C, C++."""
+        """AST extraction for Java, C, and C++."""
+        lang = self.get_language(file_path) or "generic"
         for child in node.children:
-            if child.type in ("method_declaration", "constructor_declaration"):
+            if child.type in ("function_definition", "method_declaration", "constructor_declaration"):
                 self._add_generic_function(
-                    child, source_bytes, file_path, units, symbols, calls
+                    child, source_bytes, file_path, units, symbols, calls, language=lang
                 )
-            elif child.type == "class_declaration":
+            elif child.type in ("class_declaration", "class_specifier", "struct_specifier"):
                 self._add_generic_class(
-                    child, source_bytes, file_path, units, symbols, calls
+                    child, source_bytes, file_path, units, symbols, calls, language=lang
                 )
             elif child.type in ("import_declaration", "preproc_include"):
                 self._add_generic_import(
@@ -482,23 +645,39 @@ class TreeSitterExtractor:
             "parent_unit_id": None,
         })
 
-    def _add_generic_function(
-        self, node, source_bytes, file_path, units, symbols, calls
-    ):
-        name_node = None
+    def _find_generic_func_name(self, node, source_bytes: bytes) -> str:
         for child in node.children:
-            if child.type == "identifier":
-                name_node = child
-                break
-        func_name = (
-            self._node_text(source_bytes, name_node) if name_node else "unknown"
+            if child.type in ("identifier", "field_identifier"):
+                return self._node_text(source_bytes, child)
+            if child.type in ("function_declarator", "pointer_declarator", "reference_declarator"):
+                found = self._find_generic_func_name(child, source_bytes)
+                if found != "unknown":
+                    return found
+        return "unknown"
+
+    def _add_generic_function(
+        self,
+        node,
+        source_bytes,
+        file_path,
+        units,
+        symbols,
+        calls,
+        *,
+        language: str = "generic",
+        unit_type: str = "function",
+        scope: Optional[str] = None,
+    ):
+        func_name = self._find_generic_func_name(node, source_bytes)
+        qualified_name = (
+            f"{file_path}::{scope}.{func_name}" if scope else f"{file_path}::{func_name}"
         )
         content = self._node_text(source_bytes, node)
         unit = {
-            "unit_type": "function",
+            "unit_type": unit_type,
             "name": func_name,
-            "qualified_name": f"{file_path}::{func_name}",
-            "scope": None,
+            "qualified_name": qualified_name,
+            "scope": scope,
             "start_line": node.start_point[0] + 1,
             "end_line": node.end_point[0] + 1,
             "content": content,
@@ -509,22 +688,35 @@ class TreeSitterExtractor:
         units.append(unit)
         symbols.append({
             "symbol_name": func_name,
-            "qualified_name": unit["qualified_name"],
-            "symbol_type": "function",
-            "language": "generic",
-            "scope": None,
+            "qualified_name": qualified_name,
+            "symbol_type": unit_type,
+            "language": language,
+            "scope": scope,
             "defined_in": file_path,
             "defined_line": node.start_point[0] + 1,
         })
+        self._extract_calls_in_node(
+            node, source_bytes, file_path, qualified_name, calls
+        )
 
     def _add_generic_class(
-        self, node, source_bytes, file_path, units, symbols, calls
+        self,
+        node,
+        source_bytes,
+        file_path,
+        units,
+        symbols,
+        calls,
+        *,
+        language: str = "generic",
     ):
         name_node = None
+        body_node = None
         for child in node.children:
-            if child.type == "identifier":
+            if child.type in ("identifier", "type_identifier") and name_node is None:
                 name_node = child
-                break
+            elif child.type in ("class_body", "field_declaration_list"):
+                body_node = child
         class_name = (
             self._node_text(source_bytes, name_node) if name_node else "unknown"
         )
@@ -546,20 +738,42 @@ class TreeSitterExtractor:
             "symbol_name": class_name,
             "qualified_name": unit["qualified_name"],
             "symbol_type": "class",
-            "language": "generic",
+            "language": language,
             "scope": None,
             "defined_in": file_path,
             "defined_line": node.start_point[0] + 1,
         })
+        if body_node is not None:
+            for child in body_node.children:
+                if child.type in ("method_declaration", "constructor_declaration", "function_definition"):
+                    self._add_generic_function(
+                        child,
+                        source_bytes,
+                        file_path,
+                        units,
+                        symbols,
+                        calls,
+                        language=language,
+                        unit_type="method",
+                        scope=class_name,
+                    )
 
     def _add_generic_import(
         self, node, source_bytes, file_path, imports
     ):
         content = self._node_text(source_bytes, node)
+        imported_module = ""
+        for child in node.children:
+            if child.type in ("scoped_identifier", "identifier"):
+                imported_module = self._node_text(source_bytes, child)
+                break
+            if child.type in ("string_literal", "system_lib_string"):
+                imported_module = self._node_text(source_bytes, child).strip("\"'<>")
+                break
         imports.append({
             "source_file": file_path,
-            "imported_module": "",
-            "imported_names": [],
+            "imported_module": imported_module,
+            "imported_names": [imported_module.split(".")[-1]] if imported_module else [],
             "line": node.start_point[0] + 1,
             "content": content,
         })

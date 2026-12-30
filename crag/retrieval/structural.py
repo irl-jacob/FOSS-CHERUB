@@ -57,17 +57,38 @@ class StructuralRetriever(Retriever):
                     seen_unit_ids.add(unit.id)
                     resolved_units.append(unit)
 
-        # Step 3: Traverse callers/callees (bounded)
+        # Step 3: Traverse callers/callees (bounded up to 2 hops) + imported targets
         expanded_units = list(resolved_units)
+        frontier = list(resolved_units)
+        for _hop in range(2):
+            next_frontier: List[CodeUnit] = []
+            for unit in frontier:
+                if len(expanded_units) >= top_k:
+                    break
+                if unit.id is None:
+                    continue
+                neighbors = self._get_call_neighbors(repository_id, unit.id, snapshot_id)
+                for neighbor in neighbors:
+                    if neighbor.id not in seen_unit_ids:
+                        seen_unit_ids.add(neighbor.id)
+                        expanded_units.append(neighbor)
+                        next_frontier.append(neighbor)
+            if not next_frontier or len(expanded_units) >= top_k:
+                break
+            frontier = next_frontier
+
+        # Also include imported units for resolved files
+        seen_import_paths = set()
         for unit in resolved_units:
-            if unit.id is None:
+            if len(expanded_units) >= top_k or unit.path in seen_import_paths:
                 continue
-            # Find callers and callees (1 hop)
-            neighbors = self._get_call_neighbors(repository_id, unit.id, snapshot_id)
-            for neighbor in neighbors:
-                if neighbor.id not in seen_unit_ids:
-                    seen_unit_ids.add(neighbor.id)
-                    expanded_units.append(neighbor)
+            seen_import_paths.add(unit.path)
+            for row in self.db.get_imported_units_for_file(repository_id, unit.path, snapshot_id):
+                if row["id"] not in seen_unit_ids:
+                    seen_unit_ids.add(row["id"])
+                    expanded_units.append(self._row_to_unit(row))
+                    if len(expanded_units) >= top_k:
+                        break
 
         # Step 4: Build candidates
         candidates: List[RetrievalCandidate] = []
@@ -114,6 +135,26 @@ class StructuralRetriever(Retriever):
                 symbols.append(t)
         return symbols[:20]
 
+    def _row_to_unit(self, row: dict) -> CodeUnit:
+        return CodeUnit(
+            id=row["id"],
+            repository_id=row["repository_id"],
+            snapshot_id=row["snapshot_id"],
+            path=row["path"],
+            language=row["language"],
+            unit_type=row["unit_type"],
+            name=row["name"],
+            qualified_name=row["qualified_name"],
+            scope=row["scope"],
+            start_line=row["start_line"],
+            end_line=row["end_line"],
+            content=row["content"],
+            content_hash=row["content_hash"],
+            file_hash=row["file_hash"],
+            ast_type=row["ast_type"],
+            parent_unit_id=row["parent_unit_id"],
+        )
+
     def _resolve_symbol(
         self, repository_id: str, symbol_name: str, snapshot_id: str
     ) -> List[CodeUnit]:
@@ -122,30 +163,7 @@ class StructuralRetriever(Retriever):
         Tries exact qualified_name match first, then symbol_name match.
         """
         rows = self.db.get_units_by_symbol_name(repository_id, symbol_name, snapshot_id)
-
-        units: List[CodeUnit] = []
-        for row in rows:
-            units.append(
-                CodeUnit(
-                    id=row["id"],
-                    repository_id=row["repository_id"],
-                    snapshot_id=row["snapshot_id"],
-                    path=row["path"],
-                    language=row["language"],
-                    unit_type=row["unit_type"],
-                    name=row["name"],
-                    qualified_name=row["qualified_name"],
-                    scope=row["scope"],
-                    start_line=row["start_line"],
-                    end_line=row["end_line"],
-                    content=row["content"],
-                    content_hash=row["content_hash"],
-                    file_hash=row["file_hash"],
-                    ast_type=row["ast_type"],
-                    parent_unit_id=row["parent_unit_id"],
-                )
-            )
-        return units
+        return [self._row_to_unit(row) for row in rows]
 
     def _get_call_neighbors(
         self, repository_id: str, unit_id: int, snapshot_id: str

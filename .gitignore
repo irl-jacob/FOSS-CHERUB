@@ -61,17 +61,12 @@ logs/
 .foss-cherub/
 
 # AI model files, datasets, and large results
-data_processing/merged_model/
-data_processing/results/
 datasets/
 /datasets/
 *.safetensors
 *.bin
 *.pt
 *.pth
-
-# Docker
-.dockerignore
 
 # OS
 .DS_Store

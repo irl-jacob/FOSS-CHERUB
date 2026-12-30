@@ -99,6 +99,7 @@ class FindingResult:
     evidence_ids: List[str] = field(default_factory=list)
     llm_conclusion: Optional[str] = None
     verification_status: str = "unverified"
+    message: Optional[str] = None
 
 
 @dataclass

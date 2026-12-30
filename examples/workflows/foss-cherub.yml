@@ -5,6 +5,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  security-events: write
 concurrency:
   group: foss-cherub-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -27,11 +28,20 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: foss-cherub review range --base "$BASE_SHA" --head "$HEAD_SHA" --output markdown --no-llm > "$RUNNER_TEMP/review.md"
+        run: |
+          foss-cherub review range --base "$BASE_SHA" --head "$HEAD_SHA" --output markdown --no-llm > "$RUNNER_TEMP/review.md"
+          foss-cherub review range --base "$BASE_SHA" --head "$HEAD_SHA" --output sarif --no-llm > "$RUNNER_TEMP/foss-cherub.sarif"
+      - uses: github/codeql-action/upload-sarif@v3
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        with:
+          sarif_file: ${{ runner.temp }}/foss-cherub.sarif
+          category: foss-cherub
       - uses: actions/upload-artifact@v4
         with:
           name: foss-cherub-review
-          path: ${{ runner.temp }}/review.md
+          path: |
+            ${{ runner.temp }}/review.md
+            ${{ runner.temp }}/foss-cherub.sarif
       - name: Publish summary
         # Fork PR tokens are generally read-only. Their output remains an artifact.
         if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}

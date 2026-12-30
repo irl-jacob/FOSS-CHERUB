@@ -74,6 +74,9 @@ ollama = [
 openai = [
     "openai>=1.0.0",
 ]
+keyring = [
+    "keyring>=25.0",
+]
 web = [
     "fastapi>=0.104.1",
     "uvicorn>=0.24.0",
@@ -96,7 +99,7 @@ include = ["crag*", "app*", "scanner*", "db*"]
 exclude = ["legacy*", "tests*", "data_processing*", "archive*"]
 
 [tool.setuptools.package-data]
-"crag" = ["*.py"]
+"crag" = ["*.py", "data/*.json"]
 "scanner" = ["*.py"]
 "db" = ["*.py"]
 "app" = ["*.py", "tui/*.tcss"]

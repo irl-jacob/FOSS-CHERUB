@@ -14,7 +14,7 @@ CASES = Path(__file__).with_name("scanner_cases.json")
 
 def evaluate():
     cases = json.loads(CASES.read_text(encoding="utf-8"))
-    scanner = FOSSCHERUBScanner(model_path=None)
+    scanner = FOSSCHERUBScanner(model_path=None, enable_multilang=False)
     expected = Counter()
     actual = Counter()
     engines = {}

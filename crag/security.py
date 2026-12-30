@@ -20,6 +20,28 @@ SECRET_PATTERNS: List[re.Pattern] = [
     re.compile(r'(?i)(SESSION[_-]?ID|sessionid)\s*[:=]\s*["\']?[^\s"\']+'),
 ]
 
+# Standalone token, private-key, and credentialed-URL patterns
+STANDALONE_SECRET_RULES: List[Tuple[re.Pattern, str]] = [
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (
+        re.compile(
+            r"\b((?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?|amqp)://)([^:\s/@]+):([^@\s]+)@",
+            re.IGNORECASE,
+        ),
+        r"\1\2:[REDACTED]@",
+    ),
+    (re.compile(r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\b(AIza[0-9A-Za-z_-]{35})\b"), "[REDACTED_GOOGLE_KEY]"),
+    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,})\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
+]
+
 MAX_REPO_FILE_BYTES = 1_000_000
 
 
@@ -116,9 +138,22 @@ def redact_secrets(text: str) -> str:
     if not text:
         return text
     result = text
+    for pattern, replacement in STANDALONE_SECRET_RULES:
+        result = pattern.sub(replacement, result)
     for pattern in SECRET_PATTERNS:
         result = pattern.sub(r"\1=[REDACTED]", result)
     return result
+
+
+def escape_prompt_delimiters(text: str) -> str:
+    """Escape code-fence and tag delimiters inside untrusted repository text."""
+    if not text:
+        return ""
+    return (
+        text.replace("```", "`\u200b``")
+        .replace("</untrusted_code>", "</untrusted_code\u200b>")
+        .replace("</retrieved_context>", "</retrieved_context\u200b>")
+    )
 
 
 def redact_snippet(code_snippet: Optional[str]) -> Optional[str]:
@@ -154,5 +189,6 @@ __all__ = [
     "resolve_repo_file",
     "redact_secrets",
     "redact_snippet",
+    "escape_prompt_delimiters",
     "sanitize_for_telemetry",
 ]
